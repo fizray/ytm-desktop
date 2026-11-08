@@ -26,3 +26,9 @@ file was present at the referenced revision.
 
 Moosync/MediaController was inspected as a reference. Its GPL source was not copied
 or linked into this application.
+
+## WanaKana
+
+`frontend` depends on WanaKana 5.3.1 (`wanakana`) for Japanese Kana-to-Romaji lyric conversion.
+The package is distributed under the MIT License. The complete license text is included at
+`licenses/WANAKANA-MIT.txt`.

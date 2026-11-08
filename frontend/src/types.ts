@@ -13,6 +13,13 @@ export type Item = {
   recommended?: boolean;
   shuffleOrder?: number;
   queueSource?: "manual";
+  musicVideoType?: string;
+  audioCounterpartId?: string;
+  releaseDate?: string;
+  year?: number;
+  viewCount?: number;
+  likeCount?: number;
+  commentCount?: number;
 };
 export type Shelf = { title: string; items: Item[] };
 export type Page = {
@@ -61,9 +68,9 @@ export type StreamInfo = {
   channels: number;
   duration: number;
 };
-export type Features = { version:number; hiddenShelves:string[]; hideVideos:boolean; musicOnly:boolean; theme:"system"|"light"|"dark"; font:"system"|"sans"|"serif"; reduceMotion:boolean; playerMode:"full"|"compact"; language:string; crossfadeSeconds:number;audioCacheBytes:number;imageCacheBytes:number;scrobbleMinTrackSeconds:number;scrobbleMinListenedSeconds:number;scrobbleMinPercent:number;scrobblePrimaryArtist:boolean;listenBrainzEnabled:boolean;discordEnabled:boolean;discordClientId:string;discordActivity:"track"|"artist"|"app";discordShowButtons:boolean;lyricsProviders:string[];lyricsDisabled:Record<string,boolean>;lyricsPreferWords:boolean;lyricsOffsetSeconds:number;lyricsTranslationUrl:string;lyricsTranslationTarget:string;lyricsRomanizationUrl:string;lyricsRomanizationLanguage:string };
+export type Features = { version:number; hiddenShelves:string[]; hideVideos:boolean; musicOnly:boolean; theme:"system"|"light"|"dark"; font:"system"|"sans"|"serif"; reduceMotion:boolean; playerMode:"full"|"compact"; language:string; crossfadeSeconds:number;audioCacheBytes:number;imageCacheBytes:number;scrobbleMinTrackSeconds:number;scrobbleMinListenedSeconds:number;scrobbleMinPercent:number;scrobblePrimaryArtist:boolean;listenBrainzEnabled:boolean;discordEnabled:boolean;discordClientId:string;discordActivity:"track"|"artist"|"app";discordShowButtons:boolean;lyricsProviders:string[];lyricsDisabled:Record<string,boolean>;lyricsPreferWords:boolean;lyricsOffsetSeconds:number;lyricsTranslationUrl:string;lyricsTranslationTarget:string;lyricsRomanizationUrl:string;lyricsRomanizationLanguage:string;artworkProviders:string[];artworkDisabled:Record<string,boolean>;artworkDisableOnMetered:boolean;artworkMetered:boolean;appleMusicStorefront:string;signatureBaseUrl:string;genreEnabled:boolean };
 export type ListeningEvent={sessionId:string;trackId:string;title:string;artist:string;album?:string;startedAt:string;durationSeconds:number};
-export const defaultFeatures: Features = {version:1,hiddenShelves:[],hideVideos:false,musicOnly:false,theme:"system",font:"system",reduceMotion:false,playerMode:"full",language:"id",crossfadeSeconds:0,audioCacheBytes:512*1024*1024,imageCacheBytes:128*1024*1024,scrobbleMinTrackSeconds:30,scrobbleMinListenedSeconds:0,scrobbleMinPercent:0,scrobblePrimaryArtist:false,listenBrainzEnabled:false,discordEnabled:false,discordClientId:"",discordActivity:"track",discordShowButtons:false,lyricsProviders:["lrclib","youtube-music"],lyricsDisabled:{},lyricsPreferWords:true,lyricsOffsetSeconds:0,lyricsTranslationUrl:"",lyricsTranslationTarget:"id",lyricsRomanizationUrl:"",lyricsRomanizationLanguage:""};
+export const defaultFeatures: Features = {version:1,hiddenShelves:[],hideVideos:false,musicOnly:false,theme:"system",font:"system",reduceMotion:false,playerMode:"full",language:"id",crossfadeSeconds:0,audioCacheBytes:512*1024*1024,imageCacheBytes:128*1024*1024,scrobbleMinTrackSeconds:30,scrobbleMinListenedSeconds:0,scrobbleMinPercent:0,scrobblePrimaryArtist:false,listenBrainzEnabled:false,discordEnabled:false,discordClientId:"",discordActivity:"track",discordShowButtons:false,lyricsProviders:["lrclib","youtube-music"],lyricsDisabled:{},lyricsPreferWords:true,lyricsOffsetSeconds:0,lyricsTranslationUrl:"",lyricsTranslationTarget:"id",lyricsRomanizationUrl:"",lyricsRomanizationLanguage:"",artworkProviders:["apple-music","itunes","spotify","tidal","community"],artworkDisabled:{},artworkDisableOnMetered:false,artworkMetered:false,appleMusicStorefront:"us",signatureBaseUrl:"",genreEnabled:false};
 export const defaults: PlayerState = {
   version: 1,
   queue: [],
