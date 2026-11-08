@@ -3,7 +3,7 @@ $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $outputDir = Join-Path $root 'artifacts\audio-probe'
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 Add-Type -Path (Join-Path $PSScriptRoot 'WasapiProbe.cs')
-$result = [WasapiProbe]::Run()
+$result = [WasapiProbe]::RunCandidates()
 $record = [ordered]@{
   timestamp = [DateTime]::UtcNow.ToString('o')
   endpoint = 'Windows default render endpoint'

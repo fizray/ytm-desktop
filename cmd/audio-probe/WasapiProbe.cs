@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 
 [StructLayout(LayoutKind.Sequential, Pack=2)]
 struct WaveFormat { public ushort Tag, Channels; public uint Rate, BytesPerSecond; public ushort BlockAlign, Bits, Extra; }
+[StructLayout(LayoutKind.Sequential,Pack=2)] struct WaveFormatExt { public WaveFormat Format; public ushort ValidBits; public uint ChannelMask; public Guid SubFormat; }
 
 [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IMMDeviceEnumerator { void EnumAudioEndpoints(int flow,int mask,out IntPtr devices); void GetDefaultAudioEndpoint(int flow,int role,out IMMDevice device); }
@@ -21,6 +22,18 @@ public static class WasapiProbe {
  [DllImport("ole32.dll")] static extern int CoCreateInstance(ref Guid clsid,IntPtr outer,uint ctx,ref Guid iid,out IMMDeviceEnumerator value);
  static readonly Guid Clsid=new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), Audio=new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), Render=new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
  static string H(int hr)=>"0x"+hr.ToString("X8");
+ public static string RunCandidates(){
+  int ci=CoInitializeEx(IntPtr.Zero,0);bool owns=ci>=0;if(ci<0&&ci!=unchecked((int)0x80010106))Marshal.ThrowExceptionForHR(ci);
+  var results=new System.Collections.Generic.List<string>();
+  try {foreach(int rate in new[]{44100,48000,96000})foreach(int bits in new[]{16,24,32}){
+   IMMDeviceEnumerator en=null;IMMDevice dev=null;IAudioClient ac=null;object svc=null;IAudioRenderClient rc=null;IntPtr fmt=IntPtr.Zero;
+   string label=$"{rate}Hz/2ch/PCM{bits}";string stage="endpoint";
+   try{Guid iid=typeof(IMMDeviceEnumerator).GUID,cls=Clsid;int hr=CoCreateInstance(ref cls,IntPtr.Zero,1,ref iid,out en);if(hr<0)Marshal.ThrowExceptionForHR(hr);en.GetDefaultAudioEndpoint(0,0,out dev);Guid aid=Audio;dev.Activate(ref aid,23,IntPtr.Zero,out ac);
+    int align=2*(bits/8);var wf=new WaveFormat{Tag=0xfffe,Channels=2,Rate=(uint)rate,BytesPerSecond=(uint)(rate*align),BlockAlign=(ushort)align,Bits=(ushort)bits,Extra=22};var ext=new WaveFormatExt{Format=wf,ValidBits=(ushort)bits,ChannelMask=3,SubFormat=new Guid("00000001-0000-0010-8000-00aa00389b71")};fmt=Marshal.AllocHGlobal(Marshal.SizeOf<WaveFormatExt>());Marshal.StructureToPtr(ext,fmt,false);
+    stage="period";long def,min;ac.GetDevicePeriod(out def,out min);stage="format_check";IntPtr closest;ac.IsFormatSupported(1,fmt,out closest);stage="initialize";ac.Initialize(1,0,Math.Max(def,100000),0,fmt,IntPtr.Zero);stage="buffer";uint frames;ac.GetBufferSize(out frames);Guid render=Render;ac.GetService(ref render,out svc);rc=(IAudioRenderClient)svc;ac.Start();uint n=Math.Min(frames,(uint)Math.Max(1,rate/20));IntPtr buffer=rc.GetBuffer(n);rc.ReleaseBuffer(n,1);ac.Stop();results.Add(label+" initialized=true silentFrames="+n+" devicePeriod="+def);
+   }catch(Exception e){results.Add(label+" stage="+stage+" initialized=false hresult="+H(e.HResult)+" error="+e.GetType().Name+":"+e.Message);}finally{if(ac!=null)try{ac.Stop();}catch{}if(fmt!=IntPtr.Zero)Marshal.FreeHGlobal(fmt);if(svc!=null)Marshal.ReleaseComObject(svc);if(rc!=null)Marshal.ReleaseComObject(rc);if(ac!=null)Marshal.ReleaseComObject(ac);if(dev!=null)Marshal.ReleaseComObject(dev);if(en!=null)Marshal.ReleaseComObject(en);}
+  }}finally{if(owns)CoUninitialize();}return string.Join("; ",results);
+ }
  public static string Run(){
   int ci=CoInitializeEx(IntPtr.Zero,0); bool ownsApartment=ci>=0; if(ci<0 && ci!=unchecked((int)0x80010106)) Marshal.ThrowExceptionForHR(ci);
   IMMDeviceEnumerator en=null; IMMDevice dev=null; IAudioClient ac=null; IAudioRenderClient rc=null; IntPtr mix=IntPtr.Zero; object svc=null;
