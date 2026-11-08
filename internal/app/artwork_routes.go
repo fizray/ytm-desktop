@@ -53,7 +53,7 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		next.GenreEnabled = v.GenreEnabled
 		err := next.Validate()
 		if err == nil {
-			err = b.Store.Write("features.json", next)
+			err = b.persistArtworkFeatures(next)
 		}
 		if err == nil {
 			b.Features = next
@@ -91,7 +91,7 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		next.AppleMusicStorefront = strings.ToLower(v.Storefront)
 		e := next.Validate()
 		if e == nil {
-			e = b.Store.Write("features.json", next)
+			e = b.persistArtworkFeatures(next)
 		}
 		if e == nil {
 			b.Features = next
@@ -130,7 +130,7 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		next.SignatureBaseURL = strings.TrimRight(v.BaseURL, "/")
 		e := next.Validate()
 		if e == nil {
-			e = b.Store.Write("features.json", next)
+			e = b.persistArtworkFeatures(next)
 		}
 		if e == nil {
 			b.Features = next
@@ -150,7 +150,7 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		b.mu.Lock()
 		next := b.Features
 		next.SignatureBaseURL = ""
-		e := b.Store.Write("features.json", next)
+		e := b.persistArtworkFeatures(next)
 		if e == nil {
 			b.Features = next
 		}

@@ -118,6 +118,15 @@ func New(dir string) (*Backend, error) {
 	if e := s.Read("features.json", &features); e != nil && !os.IsNotExist(e) {
 		return nil, e
 	}
+	var artworkPrefs ArtworkPreferences
+	if e := s.Read("artwork-preferences.json", &artworkPrefs); e == nil {
+		if artworkPrefs.Validate() != nil {
+			return nil, errors.New("invalid artwork preferences")
+		}
+		artworkPrefs.apply(&features)
+	} else if !os.IsNotExist(e) {
+		return nil, e
+	}
 	if features.AudioCacheBytes == 0 {
 		features.AudioCacheBytes = 512 << 20
 	}
@@ -269,7 +278,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 400, e)
 			return
 		}
-		if e := b.Store.Write("features.json", v); e != nil {
+		if e := b.persistArtworkFeatures(v); e != nil {
 			_ = b.Resolver.SetAudioCacheLimit(previous.AudioCacheBytes)
 			_ = b.ImageCache.SetLimit(previous.ImageCacheBytes)
 			failure(w, 500, e)
@@ -349,14 +358,19 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		b.mu.Lock()
 		features := b.Features
 		b.mu.Unlock()
-		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history), "features": features})
+		b.catalogMu.Lock()
+		searchHistory := append([]string(nil), b.searchHistory...)
+		b.catalogMu.Unlock()
+		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history), "features": features, "artworkPreferences": artworkPreferencesFrom(features), "searchHistory": searchHistory})
 	})
 	mux.HandleFunc("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
-			Version          int             `json:"version"`
-			State            model.State     `json:"state"`
-			ListeningHistory json.RawMessage `json:"listeningHistory"`
-			Features         Features        `json:"features"`
+			Version            int             `json:"version"`
+			State              model.State     `json:"state"`
+			ListeningHistory   json.RawMessage `json:"listeningHistory"`
+			Features           Features        `json:"features"`
+			ArtworkPreferences json.RawMessage `json:"artworkPreferences"`
+			SearchHistory      json.RawMessage `json:"searchHistory"`
 		}
 		if decode(r, &v) != nil || v.Version != 1 || store.ValidateState(v.State) != nil || len(v.ListeningHistory) == 0 || v.Features.Validate() != nil {
 			failure(w, 400, errors.New("Berkas backup tidak valid"))
@@ -377,6 +391,31 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 400, e)
 			return
 		}
+		newArtworkPrefsPresent := len(v.ArtworkPreferences) > 0
+		var artworkPrefs ArtworkPreferences
+		if newArtworkPrefsPresent {
+			if string(v.ArtworkPreferences) == "null" {
+				failure(w, 400, errors.New("artwork preferences invalid"))
+				return
+			}
+			if e = json.Unmarshal(v.ArtworkPreferences, &artworkPrefs); e != nil || artworkPrefs.Validate() != nil {
+				failure(w, 400, errors.New("artwork preferences invalid"))
+				return
+			}
+			artworkPrefs.apply(&v.Features)
+		}
+		newSearchHistoryPresent := len(v.SearchHistory) > 0
+		var importedSearch []string
+		if newSearchHistoryPresent {
+			if string(v.SearchHistory) == "null" || json.Unmarshal(v.SearchHistory, &importedSearch) != nil || validateSearchHistory(importedSearch) != nil {
+				failure(w, 400, errors.New("search history invalid"))
+				return
+			}
+		}
+		if newArtworkPrefsPresent && v.Features.Validate() != nil {
+			failure(w, 400, errors.New("Berkas backup tidak valid"))
+			return
+		}
 		b.backupMu.Lock()
 		defer b.backupMu.Unlock()
 		oldState, e := b.Store.State()
@@ -386,9 +425,20 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		b.historyMu.Lock()
 		defer b.historyMu.Unlock()
+		b.catalogMu.Lock()
+		defer b.catalogMu.Unlock()
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		oldFeatures := b.Features
+		oldSearchHistory := append([]string(nil), b.searchHistory...)
+		if !newArtworkPrefsPresent {
+			artworkPrefs = artworkPreferencesFrom(oldFeatures)
+			artworkPrefs.apply(&v.Features)
+		}
+		if v.Features.Validate() != nil {
+			failure(w, 400, errors.New("Berkas backup tidak valid"))
+			return
+		}
 		if e = b.Resolver.SetAudioCacheLimit(v.Features.AudioCacheBytes); e == nil {
 			e = b.ImageCache.SetLimit(v.Features.ImageCacheBytes)
 		}
@@ -398,14 +448,17 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 500, e)
 			return
 		}
-		if e = b.Store.WriteBatch(map[string]any{"state.json": v.State, "features.json": v.Features}); e != nil {
+		if !newSearchHistoryPresent {
+			importedSearch = oldSearchHistory
+		}
+		if e = b.Store.WriteBatch(map[string]any{"state.json": v.State, "features.json": v.Features, "artwork-preferences.json": artworkPreferencesFrom(v.Features), "search-history.json": importedSearch}); e != nil {
 			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
 			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
 			failure(w, 500, e)
 			return
 		}
 		if e = b.LocalHistory.Import(v.ListeningHistory); e != nil {
-			rollbackErr := b.Store.WriteBatch(map[string]any{"state.json": oldState, "features.json": oldFeatures})
+			rollbackErr := b.Store.WriteBatch(map[string]any{"state.json": oldState, "features.json": oldFeatures, "artwork-preferences.json": artworkPreferencesFrom(oldFeatures), "search-history.json": oldSearchHistory})
 			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
 			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
 			if rollbackErr != nil {
@@ -415,6 +468,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			return
 		}
 		b.Features = v.Features
+		b.searchHistory = importedSearch
 		jsonOut(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST /api/native-media", func(w http.ResponseWriter, r *http.Request) {

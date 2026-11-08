@@ -26,6 +26,9 @@ func (b *Backend) recordSearch(q string) {
 
 func (b *Backend) registerCatalog(mux *http.ServeMux) {
 	_ = b.Store.Read("search-history.json", &b.searchHistory)
+	if validateSearchHistory(b.searchHistory) != nil {
+		b.searchHistory = []string{}
+	}
 	mux.HandleFunc("GET /api/search-history", func(w http.ResponseWriter, r *http.Request) {
 		b.catalogMu.Lock()
 		defer b.catalogMu.Unlock()
