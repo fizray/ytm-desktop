@@ -66,6 +66,7 @@ import {
 import { api } from "./api";
 import { ShelfCarousel } from "./ShelfCarousel";
 import { LyricsPanel } from "./LyricsPanel";
+import { playerText } from "./PlayerFeatures";
 import { addQueue, moveQueue, removeQueue, replaceQueue, time, nextQueueIndex, shuffleUpcoming, selectRecommendations } from "./queue";
 import { defaults } from "./types";
 import { defaultFeatures } from "./types";
@@ -152,6 +153,8 @@ export default function App() {
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [coverDetails, setCoverDetails] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [login, setLogin] = useState(false);
   const [loginStarted, setLoginStarted] = useState(false);
@@ -395,10 +398,21 @@ export default function App() {
       cancelled = true;
     };
   }, []);
-  useEffect(()=>{api<Features>("preferences").then(setFeatures).catch(()=>{});},[]);
+  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value})}).catch(()=>{});},[]);
   function updateFeatures(patch: Partial<Features>) {
     const next={...features,...patch};setFeatures(next);
     void api("preferences",next,"PUT").catch(fail);
+  }
+  useEffect(()=>{document.documentElement.lang=features.language;},[features.language]);
+  useEffect(()=>{
+    const source=current?.thumbnail;if(!source)return;
+    const img=new Image();img.crossOrigin="anonymous";img.referrerPolicy="no-referrer";img.src=source;
+    img.onload=()=>{try{const canvas=document.createElement("canvas");canvas.width=canvas.height=12;const ctx=canvas.getContext("2d");if(!ctx)return;ctx.drawImage(img,0,0,12,12);const pixels=ctx.getImageData(0,0,12,12).data;let r=0,g=0,b=0,n=0;for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]<180)continue;r+=pixels[i];g+=pixels[i+1];b+=pixels[i+2];n++}if(n){document.documentElement.style.setProperty("--art-color",`rgb(${Math.round(r/n)},${Math.round(g/n)},${Math.round(b/n)})`);}}catch{document.documentElement.style.removeProperty("--art-color")}};
+    img.onerror=()=>document.documentElement.style.removeProperty("--art-color");
+  },[current?.thumbnail]);
+  function toggleFullscreen(){
+    if(document.fullscreenElement){void document.exitFullscreen();setFullscreen(false);return}
+    void document.documentElement.requestFullscreen().then(()=>setFullscreen(true)).catch(()=>setFullscreen(false));
   }
   useEffect(() => {
     if (!ready) return;
@@ -1333,16 +1347,16 @@ export default function App() {
         </div>
         <nav aria-label="Navigasi utama">
           {[
-            { type: "home", title: "Home", id: "FEmusic_home", icon: Home },
+            { type: "home", title: playerText(features.language,"home"), id: "FEmusic_home", icon: Home },
             {
               type: "explore",
-              title: "Explore",
+              title: playerText(features.language,"explore"),
               id: "FEmusic_explore",
               icon: Compass,
             },
             {
               type: "library",
-              title: "Library",
+              title: playerText(features.language,"library"),
               id: "FEmusic_liked_playlists",
               icon: Library,
             },
@@ -1490,6 +1504,7 @@ export default function App() {
         </div>
       </header>
       <main className="main-content">
+        {current&&features.playerMode==="full"&&<section className="full-player-stage" aria-label="Pemutar penuh"><div className="full-art"><Cover item={current} size={280}/></div><div className="full-copy"><Text size="sm" c="dimmed">SEDANG DIPUTAR</Text><h2>{current.title}</h2><p>{current.artist}</p><Group><Button variant="light" onClick={()=>setCoverDetails(!coverDetails)}>Detail cover</Button><Button variant="light" onClick={toggleFullscreen}>Layar penuh</Button></Group>{coverDetails&&<Text size="sm" c="dimmed">{current.album||"Album tidak tersedia"}</Text>}<Button variant="subtle" onClick={()=>setLyricsOpen(true)}>Lihat lirik</Button></div></section>}
         {!online && (
           <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md">
             Koneksi terputus. Musik akan dicoba lagi setelah koneksi kembali
@@ -1663,7 +1678,7 @@ export default function App() {
         ) : (
           page?.shelves.filter(shelf=>!features.hiddenShelves.includes(shelf.title)).map((shelf, index) => view.type === "home" ? (
             <ShelfCarousel key={`${shelf.title}-${index}`} title={shelf.title} count={shelf.items.length}>
-              {renderCards(shelf.items.filter(i=>!(features.hideVideos&&i.kind==="song"&&/video/i.test(i.title))&&!(features.musicOnly&&i.kind==="song"&&/music video/i.test(i.title))), shelf.items)}
+              {renderCards(shelf.items, shelf.items)}
             </ShelfCarousel>
           ) : (
             <section className="music-section" key={`${shelf.title}-${index}`}>
@@ -1715,7 +1730,7 @@ export default function App() {
       {state.queueOpen && (
         <aside className="queue-panel" aria-label="Antrean pemutaran">
           <div className="queue-heading">
-            <h2>Antrean</h2>
+            <h2>{features.playerMode==="compact"?"Now Playing":"Up next"}</h2>
             <Badge color="gray" variant="light" size="sm">
               {state.queue.length}
             </Badge>
@@ -1727,6 +1742,8 @@ export default function App() {
             </IconButton>
           </div>
           <div className="queue-scroll">
+            {features.playerMode==="compact"&&current&&<section className="compact-now-playing"><Cover item={current} size={220}/><h2>{current.title}</h2><p>{current.artist}</p><Button onClick={()=>setLyricsOpen(true)}>Lyrics</Button><h3>Up next</h3>{state.queue.slice(state.index+1,state.index+4).map((item,i)=><div className="compact-next" key={`${item.id}-${i}`}><Cover item={item} size={42}/>{item.title}</div>)}</section>}
+            {features.playerMode==="compact"?null:<>
             {current && (
               <>
                 <div className="queue-label">Sedang diputar</div>
@@ -1805,6 +1822,7 @@ export default function App() {
                 </div>
               ))
             )}
+            </>}
           </div>
           <div className="autoplay-setting">
             <div>
@@ -1916,6 +1934,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-tools">
+          <IconButton label="Fullscreen" onClick={toggleFullscreen}><ExternalLink size={17}/></IconButton>
           <IconButton label="Lirik" active={lyricsOpen} onClick={()=>setLyricsOpen(true)}><Music2 size={18}/></IconButton>
           <IconButton
             label="Informasi audio"
@@ -2095,8 +2114,6 @@ export default function App() {
           <Tabs.Panel value="playback">
             <Stack>
               <Select label="Mode player" data={[{value:"full",label:"Penuh"},{value:"compact",label:"Ringkas"}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
-              <Switch label="Sembunyikan shelf video" checked={features.hideVideos} onChange={e=>updateFeatures({hideVideos:e.currentTarget.checked})}/>
-              <Switch label="Utamakan versi audio" checked={features.musicOnly} onChange={e=>updateFeatures({musicOnly:e.currentTarget.checked})}/>
               <Switch label="Kurangi animasi" checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
               <Select label="Tema" data={[{value:"system",label:"Sistem"},{value:"light",label:"Terang"},{value:"dark",label:"Gelap"}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
               <Select
