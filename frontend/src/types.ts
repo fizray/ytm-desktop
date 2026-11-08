@@ -56,6 +56,8 @@ export type StreamInfo = {
   channels: number;
   duration: number;
 };
+export type Features = { version:number; hiddenShelves:string[]; hideVideos:boolean; musicOnly:boolean; theme:"system"|"light"|"dark"; font:"system"|"sans"|"serif"; reduceMotion:boolean; playerMode:"full"|"compact"; language:string; crossfadeSeconds:number };
+export const defaultFeatures: Features = {version:1,hiddenShelves:[],hideVideos:false,musicOnly:false,theme:"system",font:"system",reduceMotion:false,playerMode:"full",language:"id",crossfadeSeconds:0};
 export const defaults: PlayerState = {
   version: 1,
   queue: [],

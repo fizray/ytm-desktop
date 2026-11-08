@@ -1123,3 +1123,4 @@ input {
     scroll-behavior: auto !important;
   }
 }
+.lyrics-panel{max-height:68vh;overflow:auto;padding:4px}.lyrics-lines{display:flex;flex-direction:column;align-items:stretch;gap:8px}.lyric-line{border:0;background:transparent;color:var(--mantine-color-dimmed);font:inherit;font-size:1.4rem;font-weight:700;text-align:left;padding:8px 4px;cursor:pointer}.lyric-line.active{color:var(--mantine-color-text);transform:scale(1.015);transform-origin:left}.lyric-line .word-active{color:var(--mantine-color-red-6)}.lyrics-plain{white-space:pre-wrap;line-height:1.8;max-height:50vh;overflow:auto}

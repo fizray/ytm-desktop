@@ -65,9 +65,11 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { ShelfCarousel } from "./ShelfCarousel";
+import { LyricsPanel } from "./LyricsPanel";
 import { addQueue, moveQueue, removeQueue, replaceQueue, time, nextQueueIndex, shuffleUpcoming, selectRecommendations } from "./queue";
 import { defaults } from "./types";
-import type { Item, Page, PlayerState, Status, StreamInfo } from "./types";
+import { defaultFeatures } from "./types";
+import type { Features, Item, Page, PlayerState, Status, StreamInfo } from "./types";
 
 type View = {
   type: "home" | "explore" | "library" | "search" | "browse";
@@ -149,6 +151,8 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [login, setLogin] = useState(false);
   const [loginStarted, setLoginStarted] = useState(false);
   const [busy, setBusy] = useState("");
@@ -391,6 +395,11 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+  useEffect(()=>{api<Features>("preferences").then(setFeatures).catch(()=>{});},[]);
+  function updateFeatures(patch: Partial<Features>) {
+    const next={...features,...patch};setFeatures(next);
+    void api("preferences",next,"PUT").catch(fail);
+  }
   useEffect(() => {
     if (!ready) return;
     const timer = setTimeout(persist, 450);
@@ -1208,7 +1217,7 @@ export default function App() {
   }
   const isCollection = view.type === "browse";
   return (
-    <div className={`app-shell ${state.queueOpen ? "" : "queue-closed"}`}>
+    <div className={`app-shell ${state.queueOpen ? "" : "queue-closed"} player-${features.playerMode} theme-${features.theme} ${features.reduceMotion?"reduce-motion":""} font-${features.font}`}>
       {[0, 1].map((slot) => (
         <audio
           key={slot}
@@ -1652,9 +1661,9 @@ export default function App() {
             (view.type === "library" && libraryTab === "songs")) ? (
           renderRows(page.items)
         ) : (
-          page?.shelves.map((shelf, index) => view.type === "home" ? (
+          page?.shelves.filter(shelf=>!features.hiddenShelves.includes(shelf.title)).map((shelf, index) => view.type === "home" ? (
             <ShelfCarousel key={`${shelf.title}-${index}`} title={shelf.title} count={shelf.items.length}>
-              {renderCards(shelf.items, shelf.items)}
+              {renderCards(shelf.items.filter(i=>!(features.hideVideos&&i.kind==="song"&&/video/i.test(i.title))&&!(features.musicOnly&&i.kind==="song"&&/music video/i.test(i.title))), shelf.items)}
             </ShelfCarousel>
           ) : (
             <section className="music-section" key={`${shelf.title}-${index}`}>
@@ -1907,6 +1916,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-tools">
+          <IconButton label="Lirik" active={lyricsOpen} onClick={()=>setLyricsOpen(true)}><Music2 size={18}/></IconButton>
           <IconButton
             label="Informasi audio"
             active={info}
@@ -1960,6 +1970,7 @@ export default function App() {
           </div>
         )}
       </footer>
+      <Modal opened={lyricsOpen} onClose={()=>setLyricsOpen(false)} title={current?.title||"Lirik"} centered size="lg"><LyricsPanel item={current} position={position} seek={seekPlayback}/></Modal>
       <Modal
         opened={login}
         onClose={closeGoogleLogin}
@@ -2083,6 +2094,11 @@ export default function App() {
           </Tabs.Panel>
           <Tabs.Panel value="playback">
             <Stack>
+              <Select label="Mode player" data={[{value:"full",label:"Penuh"},{value:"compact",label:"Ringkas"}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
+              <Switch label="Sembunyikan shelf video" checked={features.hideVideos} onChange={e=>updateFeatures({hideVideos:e.currentTarget.checked})}/>
+              <Switch label="Utamakan versi audio" checked={features.musicOnly} onChange={e=>updateFeatures({musicOnly:e.currentTarget.checked})}/>
+              <Switch label="Kurangi animasi" checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
+              <Select label="Tema" data={[{value:"system",label:"Sistem"},{value:"light",label:"Terang"},{value:"dark",label:"Gelap"}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
               <Select
                 label="Preferensi kualitas audio"
                 description="Kualitas aktual mengikuti stream yang tersedia."
