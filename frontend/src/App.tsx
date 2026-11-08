@@ -67,6 +67,9 @@ import { api } from "./api";
 import { ShelfCarousel } from "./ShelfCarousel";
 import { LyricsPanel } from "./LyricsPanel";
 import { playerText } from "./PlayerFeatures";
+import { ReplayView, aggregateReplay } from "./Replay";
+import type { Period } from "./Replay";
+import type { ListeningEvent } from "./types";
 import { addQueue, moveQueue, removeQueue, replaceQueue, time, nextQueueIndex, shuffleUpcoming, selectRecommendations } from "./queue";
 import { defaults } from "./types";
 import { defaultFeatures } from "./types";
@@ -90,12 +93,14 @@ const fail = (error: unknown): void => {
 const iconSize = 19;
 
 function Cover({ item, size = 48 }: { item?: Item; size?: number }) {
-  return item?.thumbnail ? (
+  const [src,setSrc]=useState("");
+  useEffect(()=>{if(!item?.thumbnail){setSrc("");return}let url:string|undefined;const controller=new AbortController();try{const original=new URL(item.thumbnail);if(original.protocol!=="https:"||!["ytimg.com","googleusercontent.com","ggpht.com"].some(d=>original.hostname===d||original.hostname.endsWith(`.${d}`))){setSrc(item.thumbnail);return}fetch(`/api/image?url=${encodeURIComponent(original.toString())}`,{headers:{"X-YTM-Client":"desktop"},signal:controller.signal}).then(r=>{if(!r.ok)throw new Error(`Image cache HTTP ${r.status}`);return r.blob()}).then(blob=>{url=URL.createObjectURL(blob);setSrc(url)}).catch(()=>{if(!controller.signal.aborted)setSrc("")})}catch{setSrc("")}return()=>{controller.abort();if(url)URL.revokeObjectURL(url)}},[item?.thumbnail]);
+  return item?.thumbnail&&src ? (
     <img
       className={`cover ${item.kind === "artist" ? "artist-cover" : ""}`}
       width={size}
       height={size}
-      src={item.thumbnail}
+      src={src}
       alt=""
       loading="lazy"
       referrerPolicy="no-referrer"
@@ -150,9 +155,12 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [search, setSearch] = useState("");
+  const [suggestions,setSuggestions]=useState<string[]>([]),[searchHistory,setSearchHistory]=useState<string[]>([]),[replayEvents,setReplayEvents]=useState<ListeningEvent[]>([]),[replayPeriod,setReplayPeriod]=useState<Period>("month"),[cacheInfo,setCacheInfo]=useState<{audio:{usedBytes:number;maxBytes:number};images:{usedBytes:number;maxBytes:number}}|null>(null),[sortBy,setSortBy]=useState("title"),[layout,setLayout]=useState("list");
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [replayOpen,setReplayOpen]=useState(false);
+  const [createPlaylist,setCreatePlaylist]=useState(false),[playlistName,setPlaylistName]=useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [coverDetails, setCoverDetails] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
@@ -399,16 +407,22 @@ export default function App() {
     };
   }, []);
   useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value})}).catch(()=>{});},[]);
+  useEffect(()=>{const c=new AbortController();api<string[]>("search-history",undefined,undefined,c.signal).then(v=>setSearchHistory(Array.isArray(v)?v:[])).catch(()=>{});return()=>c.abort()},[]);
+  useEffect(()=>{const q=search.trim();if(q.length<2){setSuggestions([]);return}const c=new AbortController();const timer=setTimeout(()=>api<string[]>(`suggest?q=${encodeURIComponent(q)}`,undefined,undefined,c.signal).then(v=>setSuggestions(Array.isArray(v)?v:[])).catch(()=>{}),250);return()=>{clearTimeout(timer);c.abort()}},[search]);
+  useEffect(()=>{if(replayOpen)void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)},[replayOpen]);
+  useEffect(()=>{if(settings)void api<typeof cacheInfo>('cache').then(v=>{if(v?.audio)setCacheInfo(v)}).catch(()=>{})},[settings]);
   function updateFeatures(patch: Partial<Features>) {
-    const next={...features,...patch};setFeatures(next);
+    const next={...defaultFeatures,...features,...patch};setFeatures(next);
     void api("preferences",next,"PUT").catch(fail);
   }
   useEffect(()=>{document.documentElement.lang=features.language;},[features.language]);
   useEffect(()=>{
     const source=current?.thumbnail;if(!source)return;
-    const img=new Image();img.crossOrigin="anonymous";img.referrerPolicy="no-referrer";img.src=source;
+    let blobURL="";const controller=new AbortController();const img=new Image();img.referrerPolicy="no-referrer";
+    try{const u=new URL(source);if(["ytimg.com","googleusercontent.com","ggpht.com"].some(d=>u.hostname===d||u.hostname.endsWith(`.${d}`)))void fetch(`/api/image?url=${encodeURIComponent(source)}`,{headers:{"X-YTM-Client":"desktop"},signal:controller.signal}).then(r=>r.ok?r.blob():Promise.reject()).then(b=>{blobURL=URL.createObjectURL(b);img.src=blobURL}).catch(()=>{}) ;else img.src=source}catch{img.src=source}
     img.onload=()=>{try{const canvas=document.createElement("canvas");canvas.width=canvas.height=12;const ctx=canvas.getContext("2d");if(!ctx)return;ctx.drawImage(img,0,0,12,12);const pixels=ctx.getImageData(0,0,12,12).data;let r=0,g=0,b=0,n=0;for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]<180)continue;r+=pixels[i];g+=pixels[i+1];b+=pixels[i+2];n++}if(n){document.documentElement.style.setProperty("--art-color",`rgb(${Math.round(r/n)},${Math.round(g/n)},${Math.round(b/n)})`);}}catch{document.documentElement.style.removeProperty("--art-color")}};
     img.onerror=()=>document.documentElement.style.removeProperty("--art-color");
+    return()=>{controller.abort();if(blobURL)URL.revokeObjectURL(blobURL)};
   },[current?.thumbnail]);
   function toggleFullscreen(){
     if(document.fullscreenElement){void document.exitFullscreen();setFullscreen(false);return}
@@ -1068,6 +1082,8 @@ export default function App() {
           </ActionIcon>
         </Menu.Target>
         <Menu.Dropdown>
+          {item.kind==="playlist"&&item.playlistId&&<><Menu.Item onClick={()=>{const title=window.prompt("Nama playlist",item.title);if(title?.trim())void perform("playlist-edit",async()=>{await api("playlist",{playlistId:item.playlistId,title:title.trim()},"PATCH");setReload(n=>n+1)})}}>Ganti nama</Menu.Item><Menu.Item onClick={()=>{const privacy=window.prompt("Privasi: PRIVATE, UNLISTED, atau PUBLIC","PRIVATE");if(privacy&&["PRIVATE","UNLISTED","PUBLIC"].includes(privacy))void perform("playlist-edit",async()=>{await api("playlist",{playlistId:item.playlistId,privacy},"PATCH");setReload(n=>n+1)})}}>Ubah privasi</Menu.Item><Menu.Item color="red" onClick={()=>{if(window.confirm(`Hapus playlist ${item.title}?`))void perform("playlist-delete",async()=>{await api(`playlist?id=${encodeURIComponent(item.playlistId!)}`,undefined,"DELETE");setReload(n=>n+1)})}}>Hapus playlist</Menu.Item><Menu.Divider/></>}
+          {item.kind==="album"&&<Menu.Item disabled={!status?.google.connected} onClick={()=>void perform("album-save",async()=>{await api("album/library",{playlistId:item.playlistId||item.id,saved:true});notifications.show({message:"Permintaan simpan album dikirim; verifikasi akun diperlukan",color:"yellow"})})}>Simpan album</Menu.Item>}
           {item.kind === "song" && (
             <>
               <Menu.Item
@@ -1156,6 +1172,7 @@ export default function App() {
     );
   }
   function renderRows(items: Item[]) {
+    items=[...items].sort((a,b)=>String(a[sortBy as "title"|"artist"|"album"]||"").localeCompare(String(b[sortBy as "title"|"artist"|"album"]||"")));
     return (
       <div className="track-table">
         <div className="table-head">
@@ -1461,6 +1478,8 @@ export default function App() {
                 query: search.trim(),
                 kind: "",
               });
+            if(search.trim())setSearchHistory(v=>[search.trim(),...v.filter(x=>x!==search.trim())].slice(0,50));
+            setSuggestions([]);
           }}
         >
           <TextInput
@@ -1485,6 +1504,7 @@ export default function App() {
             size="md"
           />
         </form>
+        {suggestions.length>0&&<div className="search-suggestions" role="listbox">{[...searchHistory.filter(x=>x.toLowerCase().includes(search.toLowerCase())).slice(0,4),...suggestions].slice(0,7).map((item,i)=><button key={`${item}-${i}`} onClick={()=>{setSearch(item);navigate({type:"search",title:"Hasil pencarian",query:item,kind:""});setSuggestions([])}}>{item}</button>)}</div>}
         </div>
         <HeaderClock />
         <div className="topbar-actions">
@@ -1553,6 +1573,8 @@ export default function App() {
               }}>Putar acak</Button>
             </Group>
           )}
+          {view.type==="library"&&libraryTab==="playlists"&&<Button onClick={()=>setCreatePlaylist(true)}>Buat playlist</Button>}
+          {view.type==="library"&&<Group><Select aria-label="Urutkan koleksi" data={[{value:"title",label:"Judul"},{value:"artist",label:"Artis"},{value:"album",label:"Album"}]} value={sortBy} onChange={v=>v&&setSortBy(v)}/><Select aria-label="Tata letak koleksi" data={[{value:"list",label:"Daftar"},{value:"grid",label:"Grid"}]} value={layout} onChange={v=>v&&setLayout(v)}/></Group>}
         </div>
         {view.type === "home" && !status?.google.connected && (
           <section className="connect-banner">
@@ -1686,7 +1708,7 @@ export default function App() {
                 <h2>{shelf.title}</h2>
                 <span>{shelf.items.length} pilihan</span>
               </div>
-              <div className="music-grid">{renderCards(shelf.items.slice(0, 12), shelf.items)}</div>
+              <div className={`music-grid ${view.type==="library"?`library-${layout}`:""}`}>{renderCards(shelf.items.slice(0, 12), shelf.items)}</div>
             </section>
           ))
         )}
@@ -1990,6 +2012,7 @@ export default function App() {
         )}
       </footer>
       <Modal opened={lyricsOpen} onClose={()=>setLyricsOpen(false)} title={current?.title||"Lirik"} centered size="lg"><LyricsPanel item={current} position={position} seek={seekPlayback}/></Modal>
+      <Modal opened={createPlaylist} onClose={()=>setCreatePlaylist(false)} title="Buat playlist"><Stack><TextInput label="Nama playlist" value={playlistName} onChange={e=>setPlaylistName(e.currentTarget.value)}/><Button disabled={!playlistName.trim()} onClick={()=>void perform("playlist-create",async()=>{const created=await api<{playlistId:string}>("playlist/create",{title:playlistName,description:"",privacy:"PRIVATE"});if(!created.playlistId)throw new Error("Layanan tidak mengembalikan ID playlist");setCreatePlaylist(false);setPlaylistName("");setReload(n=>n+1)})}>Buat</Button></Stack></Modal>
       <Modal
         opened={login}
         onClose={closeGoogleLogin}
@@ -2043,6 +2066,8 @@ export default function App() {
             <Tabs.Tab value="account">Akun</Tabs.Tab>
             <Tabs.Tab value="playback">Pemutaran</Tabs.Tab>
             <Tabs.Tab value="scrobble">Last.fm</Tabs.Tab>
+            <Tabs.Tab value="library-tools">Koleksi & cache</Tabs.Tab>
+            <Tabs.Tab value="replay" onClick={()=>void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)}>Replay</Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="account">
             <Stack>
@@ -2274,6 +2299,8 @@ export default function App() {
               </Text>
             </Stack>
           </Tabs.Panel>
+          <Tabs.Panel value="library-tools"><Stack><Group justify="space-between"><Text>Riwayat pencarian</Text><Button size="xs" variant="subtle" onClick={()=>void perform("clear-history",async()=>{await api("search-history",undefined,"DELETE");setSearchHistory([])})}>Hapus</Button></Group>{searchHistory.slice(0,10).map((q,i)=><Button key={`${q}-${i}`} variant="subtle" justify="space-between" onClick={()=>{setSearch(q);setSettings(false);navigate({type:"search",title:"Hasil pencarian",query:q,kind:""})}}>{q}</Button>)}<Divider/><Text size="sm">Cache audio: {cacheInfo?`${(cacheInfo.audio.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.audio.maxBytes/1048576).toFixed(0)} MiB`:"Tidak tersedia"} · Gambar: {cacheInfo?`${(cacheInfo.images.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.images.maxBytes/1048576).toFixed(0)} MiB`:"Tidak tersedia"}</Text><Button color="red" variant="light" disabled={!cacheInfo?.audio.usedBytes&&!cacheInfo?.images.usedBytes} onClick={()=>void perform("clear-cache",async()=>{await api("cache",undefined,"DELETE");setCacheInfo({...cacheInfo!,audio:{...cacheInfo!.audio,usedBytes:0},images:{...cacheInfo!.images,usedBytes:0}})})}>Hapus cache audio</Button><Button onClick={()=>setReplayOpen(true)}>Buka Replay</Button><Button onClick={async()=>{const backup=await api<unknown>("backup");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:"application/json"}));a.download="ytmusic-backup.json";a.click();URL.revokeObjectURL(a.href)}}>Ekspor backup JSON</Button><TextInput type="file" accept="application/json" aria-label="Impor backup JSON" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){fail(new Error("File backup terlalu besar"));return}void file.text().then(raw=>{const data:unknown=JSON.parse(raw);if(!data||typeof data!=="object"||!("version" in data)||!("state" in data)||!("listeningHistory" in data))throw new Error("Format backup tidak valid");if(window.confirm("Pulihkan backup? Data antrean dan riwayat perangkat akan diganti."))return api("backup",data).then(()=>location.reload())}).catch(fail)}}/></Stack></Tabs.Panel>
+          <Tabs.Panel value="replay"><ReplayView events={replayEvents} period={replayPeriod} onPeriod={setReplayPeriod} exportCard={()=>{const r=aggregateReplay(replayEvents,replayPeriod);const canvas=document.createElement("canvas");canvas.width=1200;canvas.height=630;const c=canvas.getContext("2d");if(!c)return;c.fillStyle="#161616";c.fillRect(0,0,1200,630);c.fillStyle="#fff";c.font="bold 58px sans-serif";c.fillText("Your Replay",64,100);c.font="30px sans-serif";c.fillText(`${r.plays} plays · ${(r.seconds/3600).toFixed(1)} hours · ${r.unique} tracks`,64,180);c.font="24px sans-serif";r.songs.slice(0,8).forEach((x,i)=>c.fillText(`${i+1}. ${x.name} · ${x.plays}`,64,250+i*42));const a=document.createElement("a");a.download="replay.png";a.href=canvas.toDataURL("image/png");a.click()}}/></Tabs.Panel>
         </Tabs>
       </Modal>
       <Modal
@@ -2358,5 +2385,6 @@ export default function App() {
     </div>
   );
 }
+
 
 
