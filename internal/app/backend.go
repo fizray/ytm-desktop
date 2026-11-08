@@ -26,20 +26,22 @@ import (
 )
 
 type Backend struct {
-	Store        *store.Store
-	Music        *music.Client
-	Resolver     *music.Resolver
-	Browser      *auth.Browser
-	LastFM       *scrobble.Manager
-	History      *music.History
-	LocalHistory *store.ListeningHistoryStore
-	Features     Features
-	Lyrics       *lyrics.Service
-	mu           sync.Mutex
-	play         *playSession
-	authMu       sync.Mutex
-	Quit         func()
-	NativeMedia  *winmedia.Bridge
+	Store         *store.Store
+	Music         *music.Client
+	Resolver      *music.Resolver
+	Browser       *auth.Browser
+	LastFM        *scrobble.Manager
+	History       *music.History
+	LocalHistory  *store.ListeningHistoryStore
+	Features      Features
+	catalogMu     sync.Mutex
+	searchHistory []string
+	Lyrics        *lyrics.Service
+	mu            sync.Mutex
+	play          *playSession
+	authMu        sync.Mutex
+	Quit          func()
+	NativeMedia   *winmedia.Bridge
 }
 
 func musicText(v any) string {
@@ -189,6 +191,7 @@ func openURL(raw string) error {
 }
 func (b *Backend) Handler(assets http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	b.registerCatalog(mux)
 	mux.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
 		title := r.URL.Query().Get("title")
@@ -261,8 +264,13 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 400, errors.New("Berkas backup tidak valid"))
 			return
 		}
-			validationDir,e:=os.MkdirTemp("","ytmusic-backup-validation-");if e!=nil{failure(w,500,e);return};defer os.RemoveAll(validationDir)
-			tmp, e := store.OpenListeningHistory(validationDir + string(os.PathSeparator) + "history.json")
+		validationDir, e := os.MkdirTemp("", "ytmusic-backup-validation-")
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		defer os.RemoveAll(validationDir)
+		tmp, e := store.OpenListeningHistory(validationDir + string(os.PathSeparator) + "history.json")
 		if e != nil {
 			failure(w, 500, e)
 			return
@@ -392,6 +400,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 502, e)
 			return
 		}
+		b.recordSearch(q)
 		jsonOut(w, music.ParsePage(raw, "Hasil pencarian", b.Music.Session().Cookies != ""))
 	})
 	mux.HandleFunc("GET /api/browse", func(w http.ResponseWriter, r *http.Request) {

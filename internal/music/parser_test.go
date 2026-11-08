@@ -111,3 +111,11 @@ func TestHomeTwoRowCoverUsesThumbnailRenderer(t *testing.T) {
 		t.Fatal("shelf lost cover")
 	}
 }
+
+func TestParseSuggestionsDeduplicatesRendererText(t *testing.T) {
+	raw := map[string]any{"contents": []any{map[string]any{"searchSuggestionRenderer": map[string]any{"suggestion": map[string]any{"runs": []any{map[string]any{"text": "radiohead"}}}}}, map[string]any{"searchSuggestionRenderer": map[string]any{"suggestion": map[string]any{"simpleText": "radiohead"}}}}}
+	got := ParseSuggestions(raw)
+	if len(got) != 1 || got[0] != "radiohead" {
+		t.Fatalf("suggestions=%v", got)
+	}
+}

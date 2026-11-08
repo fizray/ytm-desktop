@@ -324,6 +324,19 @@ func ParseAccountIdentity(data any) string {
 	return identity
 }
 
+func ParseSuggestions(data any) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	walk(data, func(m map[string]any) bool {
+		if s := text(m["suggestion"]); s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+		return false
+	})
+	return out
+}
+
 func SearchParams(kind string) string {
 	switch kind {
 	case "song":
