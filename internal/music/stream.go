@@ -60,6 +60,15 @@ func (r *Resolver) ClearDiskCache() error {
 	}
 	return c.Clear()
 }
+func (r *Resolver) SetAudioCacheLimit(limit int64) error {
+	r.mu.Lock()
+	c := r.diskCache
+	r.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	return c.SetLimit(limit)
+}
 
 type sessionTransport struct{ session func() Session }
 

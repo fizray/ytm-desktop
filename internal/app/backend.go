@@ -29,6 +29,7 @@ type Backend struct {
 	Store         *store.Store
 	Music         *music.Client
 	Resolver      *music.Resolver
+	ImageCache    *music.DiskCache
 	Browser       *auth.Browser
 	LastFM        *scrobble.Manager
 	History       *music.History
@@ -100,21 +101,31 @@ func New(dir string) (*Backend, error) {
 	} else if !os.IsNotExist(e) {
 		return nil, errors.New("Sesi tersimpan tidak dapat dibuka dengan akun Windows ini")
 	}
-	resolver := music.NewResolver(c)
-	cache, e := music.NewDiskCache(s.Dir+string(os.PathSeparator)+"cache-audio", 512<<20)
-	if e != nil {
-		return nil, e
-	}
-	resolver.SetDiskCache(cache)
-	local, e := store.OpenListeningHistory(s.Dir + string(os.PathSeparator) + "listening-history.json")
-	if e != nil {
-		return nil, e
-	}
 	features := DefaultFeatures()
 	if e := s.Read("features.json", &features); e != nil && !os.IsNotExist(e) {
 		return nil, e
 	}
+	if features.AudioCacheBytes == 0 {
+		features.AudioCacheBytes = 512 << 20
+	}
+	if features.ImageCacheBytes == 0 {
+		features.ImageCacheBytes = 128 << 20
+	}
 	if e := features.Validate(); e != nil {
+		return nil, e
+	}
+	resolver := music.NewResolver(c)
+	cache, e := music.NewDiskCache(s.Dir+string(os.PathSeparator)+"cache-audio", features.AudioCacheBytes)
+	if e != nil {
+		return nil, e
+	}
+	resolver.SetDiskCache(cache)
+	imageCache, e := music.NewDiskCache(s.Dir+string(os.PathSeparator)+"cache-images", features.ImageCacheBytes)
+	if e != nil {
+		return nil, e
+	}
+	local, e := store.OpenListeningHistory(s.Dir + string(os.PathSeparator) + "listening-history.json")
+	if e != nil {
 		return nil, e
 	}
 	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) {
@@ -145,7 +156,7 @@ func New(dir string) (*Backend, error) {
 		}
 		return found, nil
 	}}}, lyrics.Config{Priority: []string{"lrclib", "youtube-music"}})
-	return &Backend{Store: s, Music: c, Resolver: resolver, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService}, nil
+	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -191,6 +202,19 @@ func openURL(raw string) error {
 }
 func (b *Backend) Handler(assets http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/image", func(w http.ResponseWriter, r *http.Request) {
+		raw := r.URL.Query().Get("url")
+		ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)
+		defer cancel()
+		data, mime, e := cacheImage(ctx, b.ImageCache, imageClient(), raw)
+		if e != nil {
+			failure(w, 400, e)
+			return
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	})
 	b.registerCatalog(mux)
 	mux.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
@@ -211,18 +235,39 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		jsonOut(w, map[string]any{"document": doc, "statuses": statuses})
 	})
-	mux.HandleFunc("GET /api/preferences", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, b.Features) })
+	mux.HandleFunc("GET /api/preferences", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		v := b.Features
+		b.mu.Unlock()
+		jsonOut(w, v)
+	})
 	mux.HandleFunc("PUT /api/preferences", func(w http.ResponseWriter, r *http.Request) {
 		var v Features
 		if decode(r, &v) != nil || v.Validate() != nil {
 			failure(w, 400, errors.New("Pengaturan tidak valid"))
 			return
 		}
+		b.mu.Lock()
+		previous := b.Features
+		b.mu.Unlock()
+		if e := b.Resolver.SetAudioCacheLimit(v.AudioCacheBytes); e != nil {
+			failure(w, 400, e)
+			return
+		}
+		if e := b.ImageCache.SetLimit(v.ImageCacheBytes); e != nil {
+			_ = b.Resolver.SetAudioCacheLimit(previous.AudioCacheBytes)
+			failure(w, 400, e)
+			return
+		}
 		if e := b.Store.Write("features.json", v); e != nil {
+			_ = b.Resolver.SetAudioCacheLimit(previous.AudioCacheBytes)
+			_ = b.ImageCache.SetLimit(previous.ImageCacheBytes)
 			failure(w, 500, e)
 			return
 		}
+		b.mu.Lock()
 		b.Features = v
+		b.mu.Unlock()
 		jsonOut(w, v)
 	})
 	mux.HandleFunc("GET /api/cache", func(w http.ResponseWriter, r *http.Request) {
@@ -231,10 +276,19 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 500, e)
 			return
 		}
-		jsonOut(w, map[string]int64{"usedBytes": used, "maxBytes": max})
+		imageUsed, imageMax, ie := b.ImageCache.Usage()
+		if ie != nil {
+			failure(w, 500, ie)
+			return
+		}
+		jsonOut(w, map[string]any{"audio": map[string]int64{"usedBytes": used, "maxBytes": max}, "images": map[string]int64{"usedBytes": imageUsed, "maxBytes": imageMax}})
 	})
 	mux.HandleFunc("DELETE /api/cache", func(w http.ResponseWriter, r *http.Request) {
 		if e := b.Resolver.ClearDiskCache(); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		if e := b.ImageCache.Clear(); e != nil {
 			failure(w, 500, e)
 			return
 		}
@@ -252,15 +306,19 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 500, e)
 			return
 		}
-		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history)})
+		b.mu.Lock()
+		features := b.Features
+		b.mu.Unlock()
+		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history), "features": features})
 	})
 	mux.HandleFunc("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
 			Version          int             `json:"version"`
 			State            model.State     `json:"state"`
 			ListeningHistory json.RawMessage `json:"listeningHistory"`
+			Features         Features        `json:"features"`
 		}
-		if decode(r, &v) != nil || v.Version != 1 || store.ValidateState(v.State) != nil || len(v.ListeningHistory) == 0 {
+		if decode(r, &v) != nil || v.Version != 1 || store.ValidateState(v.State) != nil || len(v.ListeningHistory) == 0 || v.Features.Validate() != nil {
 			failure(w, 400, errors.New("Berkas backup tidak valid"))
 			return
 		}
@@ -279,14 +337,52 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 400, e)
 			return
 		}
-		if e = b.LocalHistory.Import(v.ListeningHistory); e != nil {
+		oldState, e := b.Store.State()
+		if e != nil {
 			failure(w, 500, e)
 			return
+		}
+		oldHistory, e := b.LocalHistory.Export()
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		b.mu.Lock()
+		oldFeatures := b.Features
+		b.mu.Unlock()
+		rollback := func() {
+			_ = b.Store.Write("state.json", oldState)
+			_ = b.LocalHistory.Import(oldHistory)
+			_ = b.Store.Write("features.json", oldFeatures)
+			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
+			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
+			b.mu.Lock()
+			b.Features = oldFeatures
+			b.mu.Unlock()
 		}
 		if e = b.Store.Write("state.json", v.State); e != nil {
 			failure(w, 500, e)
 			return
 		}
+		if e = b.LocalHistory.Import(v.ListeningHistory); e != nil {
+			rollback()
+			failure(w, 500, e)
+			return
+		}
+		if e = b.Resolver.SetAudioCacheLimit(v.Features.AudioCacheBytes); e == nil {
+			e = b.ImageCache.SetLimit(v.Features.ImageCacheBytes)
+		}
+		if e == nil {
+			e = b.Store.Write("features.json", v.Features)
+		}
+		if e != nil {
+			rollback()
+			failure(w, 500, e)
+			return
+		}
+		b.mu.Lock()
+		b.Features = v.Features
+		b.mu.Unlock()
 		jsonOut(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST /api/native-media", func(w http.ResponseWriter, r *http.Request) {

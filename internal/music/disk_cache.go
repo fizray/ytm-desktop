@@ -47,6 +47,20 @@ func (c *DiskCache) Pin(key string) func() {
 		c.mu.Unlock()
 	}
 }
+func (c *DiskCache) SetLimit(limit int64) error {
+	if limit < cacheChunkSize {
+		return os.ErrInvalid
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old := c.maxBytes
+	c.maxBytes = limit
+	if e := c.evictLocked(); e != nil {
+		c.maxBytes = old
+		return e
+	}
+	return nil
+}
 
 func cacheHash(key string) string { h := sha256.Sum256([]byte(key)); return hex.EncodeToString(h[:]) }
 
@@ -56,11 +70,14 @@ func (c *DiskCache) chunkPath(key string, offset int64) string {
 }
 
 func (c *DiskCache) Get(key string, offset int64, size int) ([]byte, bool) {
+	return c.GetAny(key, offset, size)
+}
+func (c *DiskCache) GetAny(key string, offset int64, size int) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.chunkPath(key, offset)
 	b, err := os.ReadFile(p)
-	if err != nil || len(b) != size {
+	if err != nil || size >= 0 && len(b) != size {
 		return nil, false
 	}
 	_ = os.Chtimes(p, time.Now(), time.Now())
