@@ -35,9 +35,13 @@ type Resolver struct {
 	client    youtube.Client
 	HTTP      *http.Client
 	streams   map[string]Stream
+	diskCache *DiskCache
 	account   *Client
 	audioBase string
 }
+
+func (r *Resolver) SetDiskCache(cache *DiskCache) { r.mu.Lock(); r.diskCache = cache; r.mu.Unlock() }
+
 type sessionTransport struct{ session func() Session }
 
 func (t sessionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -210,6 +214,15 @@ func (r *Resolver) ServeAudio(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Resolver) readChunk(ctx context.Context, s Stream, start, end int64) ([]byte, error) {
+	r.mu.Lock()
+	cache := r.diskCache
+	r.mu.Unlock()
+	cacheKey := s.remote + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
+	if cache != nil {
+		if data, ok := cache.Get(cacheKey, start, int(end-start+1)); ok {
+			return data, nil
+		}
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "GET", s.remote, nil)
 		if err != nil {
@@ -235,6 +248,9 @@ func (r *Resolver) readChunk(ctx context.Context, s Stream, start, end int64) ([
 			data, err = io.ReadAll(io.LimitReader(res.Body, expected+1))
 			res.Body.Close()
 			if err == nil && int64(len(data)) == expected {
+				if cache != nil && start%cacheChunkSize == 0 && int64(len(data)) <= cacheChunkSize {
+					_ = cache.Put(cacheKey, start, data)
+				}
 				return data, nil
 			}
 		}

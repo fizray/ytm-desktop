@@ -1,0 +1,140 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+const ListeningHistoryVersion = 1
+
+type ListeningEvent struct {
+	SessionID       string    `json:"sessionId"`
+	TrackID         string    `json:"trackId"`
+	Title           string    `json:"title"`
+	Artist          string    `json:"artist"`
+	Album           string    `json:"album,omitempty"`
+	StartedAt       time.Time `json:"startedAt"`
+	DurationSeconds int64     `json:"durationSeconds"`
+}
+
+type ListeningHistory struct {
+	Version int              `json:"version"`
+	Events  []ListeningEvent `json:"events"`
+}
+type ListeningHistoryStore struct {
+	mu   sync.Mutex
+	path string
+	data ListeningHistory
+}
+
+func OpenListeningHistory(path string) (*ListeningHistoryStore, error) {
+	if path == "" {
+		return nil, errors.New("history path required")
+	}
+	s := &ListeningHistoryStore{path: path, data: ListeningHistory{Version: ListeningHistoryVersion, Events: []ListeningEvent{}}}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(b, &s.data); err != nil {
+		return nil, err
+	}
+	if err = validateHistory(s.data); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func validateHistory(h ListeningHistory) error {
+	if h.Version != ListeningHistoryVersion {
+		return errors.New("unsupported listening history version")
+	}
+	if len(h.Events) > 1_000_000 {
+		return errors.New("listening history too large")
+	}
+	for _, e := range h.Events {
+		if e.SessionID == "" || e.TrackID == "" || e.StartedAt.IsZero() || e.DurationSeconds < 0 {
+			return errors.New("invalid listening event")
+		}
+	}
+	return nil
+}
+
+func (s *ListeningHistoryStore) Record(e ListeningEvent) error {
+	if e.SessionID == "" || e.TrackID == "" || e.StartedAt.IsZero() || e.DurationSeconds < 0 {
+		return errors.New("invalid listening event")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	updated := false
+	for i := range s.data.Events {
+		if s.data.Events[i].SessionID == e.SessionID {
+			s.data.Events[i] = e
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		s.data.Events = append(s.data.Events, e)
+	}
+	return s.saveLocked()
+}
+
+func (s *ListeningHistoryStore) Snapshot() ListeningHistory {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.data
+	v.Events = append([]ListeningEvent(nil), v.Events...)
+	return v
+}
+
+func (s *ListeningHistoryStore) Export() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return json.MarshalIndent(s.data, "", "  ")
+}
+
+func (s *ListeningHistoryStore) Import(b []byte) error {
+	var next ListeningHistory
+	if err := json.Unmarshal(b, &next); err != nil {
+		return err
+	}
+	if err := validateHistory(next); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.data
+	s.data = next
+	if err := s.saveLocked(); err != nil {
+		s.data = old
+		return err
+	}
+	return nil
+}
+
+func (s *ListeningHistoryStore) saveLocked() error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(s.data)
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err = os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}

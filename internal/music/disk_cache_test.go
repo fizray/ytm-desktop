@@ -1,0 +1,41 @@
+package music
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestDiskCacheStoresOnlyCompleteRangeAndEnforcesLimit(t *testing.T) {
+	c, err := NewDiskCache(filepath.Join(t.TempDir(), "cache"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Put("stream", 0, []byte("complete")); err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := c.Get("stream", 0, len("complete")); !ok || string(b) != "complete" {
+		t.Fatalf("cache miss: %q %v", b, ok)
+	}
+	if b, ok := c.Get("stream", 0, len("complete")+1); ok || b != nil {
+		t.Fatal("accepted partial length mismatch")
+	}
+	for i := 0; i < 2; i++ {
+		if err = c.Put(string(rune('a'+i)), int64(i)<<20, make([]byte, 700<<10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used, limit, err := c.Usage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used > limit {
+		t.Fatalf("cache over limit: %d > %d", used, limit)
+	}
+	if err = c.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	used, _, err = c.Usage()
+	if err != nil || used != 0 {
+		t.Fatalf("clear left %d bytes, err=%v", used, err)
+	}
+}
