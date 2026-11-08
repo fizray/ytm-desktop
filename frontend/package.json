@@ -15,7 +15,8 @@
     "@mantine/notifications": "9.7.5",
     "lucide-react": "^0.577.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "wanakana": "^5.3.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",

@@ -55,6 +55,7 @@ import {
   Repeat1,
   Search,
   Settings,
+  Square,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -66,6 +67,7 @@ import {
 import { api } from "./api";
 import { ShelfCarousel } from "./ShelfCarousel";
 import { LyricsPanel } from "./LyricsPanel";
+import { IntegrationPanel } from "./IntegrationPanel";
 import { playerText } from "./PlayerFeatures";
 import { ReplayView, aggregateReplay } from "./Replay";
 import type { Period } from "./Replay";
@@ -92,8 +94,9 @@ const fail = (error: unknown): void => {
   });
 };
 const iconSize = 19;
+const crossfadeRuntimeAvailable = false;
 
-function Cover({ item, size = 48 }: { item?: Item; size?: number }) {
+export function Cover({ item, size = 48 }: { item?: Item; size?: number }) {
   const [src,setSrc]=useState("");
   useEffect(()=>{if(!item?.thumbnail){setSrc("");return}let url:string|undefined;const controller=new AbortController();try{const original=new URL(item.thumbnail);if(original.protocol!=="https:"||!["ytimg.com","googleusercontent.com","ggpht.com"].some(d=>original.hostname===d||original.hostname.endsWith(`.${d}`))){setSrc(item.thumbnail);return}fetch(`/api/image?url=${encodeURIComponent(original.toString())}`,{headers:{"X-YTM-Client":"desktop"},signal:controller.signal}).then(r=>{if(!r.ok)throw new Error(`Image cache HTTP ${r.status}`);return r.blob()}).then(blob=>{url=URL.createObjectURL(blob);setSrc(url)}).catch(()=>{if(!controller.signal.aborted)setSrc("")})}catch{setSrc("")}return()=>{controller.abort();if(url)URL.revokeObjectURL(url)}},[item?.thumbnail]);
   return item?.thumbnail&&src ? (
@@ -146,6 +149,13 @@ function IconButton({
   );
 }
 
+function FullPlayerView({item,queue,index,position,seek,onBack,onPick,onFullscreen,reduceMotion}:{item:Item;queue:Item[];index:number;position:number;seek:(seconds:number)=>void;onBack:()=>void;onPick:(index:number)=>void;onFullscreen:()=>void;reduceMotion:boolean}) {
+  return <section className="full-player-screen" aria-label="Pemutar penuh">
+    <Button variant="subtle" leftSection={<ChevronLeft size={18}/>} onClick={onBack}>Kembali ke jelajah</Button>
+    <div className="full-player-stage"><div className="full-art"><Cover item={item} size={320}/></div><div className="full-copy"><Text size="sm" c="dimmed">SEDANG DIPUTAR</Text><h2>{item.title}</h2><p>{item.artist}</p><Text size="sm" c="dimmed">{item.album||"Album tidak tersedia"}</Text><Button variant="light" onClick={onFullscreen}>Layar penuh</Button></div><Tabs defaultValue="next" className="full-player-tabs"><Tabs.List><Tabs.Tab value="next">Up next</Tabs.Tab><Tabs.Tab value="lyrics">Lirik</Tabs.Tab></Tabs.List><Tabs.Panel value="next"><div className="full-up-next">{queue.slice(index+1).length?queue.slice(index+1).map((entry,i)=><button key={`${entry.id}-${i}`} onClick={()=>onPick(index+1+i)}><Cover item={entry} size={42}/><span><strong>{entry.title}</strong><small>{entry.artist}</small></span></button>):<Text size="sm" c="dimmed">Tidak ada lagu berikutnya.</Text>}</div></Tabs.Panel><Tabs.Panel value="lyrics"><LyricsPanel item={item} position={position} seek={seek} reduceMotion={reduceMotion}/></Tabs.Panel></Tabs></div>
+  </section>;
+}
+
 export default function App() {
   const [state, setState] = useState<PlayerState>(defaults);
   const [ready, setReady] = useState(false);
@@ -163,7 +173,7 @@ export default function App() {
   const [replayOpen,setReplayOpen]=useState(false);
   const [createPlaylist,setCreatePlaylist]=useState(false),[playlistName,setPlaylistName]=useState("");
   const [fullscreen, setFullscreen] = useState(false);
-  const [coverDetails, setCoverDetails] = useState(false);
+  const [focusedFull, setFocusedFull] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [login, setLogin] = useState(false);
   const [loginStarted, setLoginStarted] = useState(false);
@@ -263,7 +273,7 @@ export default function App() {
     gaplessHandoff.current = false;
   }
   function cancelFade(){const f=fade.current;if(!f)return;f.cancel();f.from.volume=latest.current.volume;f.to.pause();f.to.volume=latest.current.volume;fade.current=null;}
-  function startCrossfade(){const p=preloaded.current,duration=features.crossfadeSeconds;if(!duration||!p||p.id!==following?.id||p.quality!==state.quality)return false;const from=audio.current,to=slots.current[p.slot];if(!from||!to||to.readyState<3||!Number.isFinite(from.duration)||from.duration-from.currentTime>duration+.15)return false;cancelFade();to.currentTime=0;to.volume=0;const generationAtStart=generation.current;const f:Fade={from,to,started:performance.now(),duration:duration*1000,fromVolume:latest.current.volume,toVolume:latest.current.volume,cancel:()=>{}};let frame=0;const step=(now:number)=>{if(fade.current!==f||generationAtStart!==generation.current||!intent.current)return;if(ramp(f,now)){fade.current=null;const endedID=playID.current;const endedPosition=from.currentTime;if(endedID&&endedID!=="starting")endReport.current=api("playback/tick",{id:endedID,position:endedPosition,playing:false}).then(()=>{}).catch(()=>{});audio.current=to;from.pause();from.volume=latest.current.volume;to.volume=latest.current.volume;activeSlotRef.current=p.slot;setActiveSlot(p.slot);sourceID.current=p.id;playID.current="";crossfadePending.current=p.id;preloaded.current=null;setPreloadedID("");setStream(p.info);setDuration(p.info.duration);setState(s=>({...s,index:nextQueueIndex(s,true),position:0}));positionRef.current=0;setPosition(0);return}frame=requestAnimationFrame(step)};f.cancel=()=>cancelAnimationFrame(frame);fade.current=f;void to.play().catch(()=>{cancelFade()});frame=requestAnimationFrame(step);return true;}
+  function startCrossfade(){const p=preloaded.current,duration=features.crossfadeSeconds;if(!duration||!p||p.id!==following?.id||p.quality!==state.quality)return false;const from=audio.current,to=slots.current[p.slot];if(!from||!to||to.readyState<3||!Number.isFinite(from.duration)||from.duration-from.currentTime>duration+.15)return false;cancelFade();const remaining=Math.max(50,(from.duration-from.currentTime)*1000);to.currentTime=0;to.volume=0;const generationAtStart=generation.current;const f:Fade={from,to,started:performance.now(),duration:Math.min(duration*1000,remaining),fromVolume:latest.current.volume,toVolume:latest.current.volume,cancel:()=>{}};let frame=0;const step=(now:number)=>{if(fade.current!==f||generationAtStart!==generation.current||!intent.current)return;if(ramp(f,now)){fade.current=null;const endedID=playID.current;const endedPosition=from.currentTime;if(endedID&&endedID!=="starting")endReport.current=api("playback/tick",{id:endedID,position:endedPosition,playing:false}).then(()=>{}).catch(()=>{});audio.current=to;from.pause();from.volume=latest.current.volume;to.volume=latest.current.volume;activeSlotRef.current=p.slot;setActiveSlot(p.slot);sourceID.current=p.id;playID.current="";crossfadePending.current=p.id;preloaded.current=null;setPreloadedID("");setStream(p.info);setDuration(p.info.duration);setState(s=>({...s,index:nextQueueIndex(s,true),position:0}));positionRef.current=0;setPosition(0);return}frame=requestAnimationFrame(step)};f.cancel=()=>cancelAnimationFrame(frame);fade.current=f;void to.play().then(()=>{if(fade.current!==f&&audio.current!==to)to.pause()}).catch(()=>{if(fade.current===f)cancelFade()});frame=requestAnimationFrame(step);return true;}
   function fallbackStream(reason = "queue-changed", restorePosition?: number) {
     const g = gapless.current;
     if (!g || g.media !== audio.current) return;
@@ -411,13 +421,14 @@ export default function App() {
       cancelled = true;
     };
   }, []);
-  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value})}).catch(()=>{});},[]);
+  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value,crossfadeSeconds:0})}).catch(()=>{});},[]);
   useEffect(()=>{const c=new AbortController();api<string[]>("search-history",undefined,undefined,c.signal).then(v=>setSearchHistory(Array.isArray(v)?v:[])).catch(()=>{});return()=>c.abort()},[]);
   useEffect(()=>{const q=search.trim();if(q.length<2){setSuggestions([]);return}const c=new AbortController();const timer=setTimeout(()=>api<string[]>(`suggest?q=${encodeURIComponent(q)}`,undefined,undefined,c.signal).then(v=>setSuggestions(Array.isArray(v)?v:[])).catch(()=>{}),250);return()=>{clearTimeout(timer);c.abort()}},[search]);
   useEffect(()=>{if(replayOpen)void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)},[replayOpen]);
   useEffect(()=>{if(settings)void api<typeof cacheInfo>('cache').then(v=>{if(v?.audio)setCacheInfo(v)}).catch(()=>{})},[settings]);
   function updateFeatures(patch: Partial<Features>) {
     const next={...defaultFeatures,...features,...patch};setFeatures(next);
+    if(patch.playerMode)setFocusedFull(patch.playerMode==="full");
     void api("preferences",next,"PUT").catch(fail);
   }
   useEffect(()=>{document.documentElement.lang=features.language;},[features.language]);
@@ -527,6 +538,7 @@ export default function App() {
       return;
     }
     radioGeneration.current++;
+    setFocusedFull(features.playerMode==="full");
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     retry.current = 0;
     consecutiveFailures.current = 0;
@@ -543,6 +555,7 @@ export default function App() {
   }
   function pickQueue(index: number) {
     cancelFade();
+    setFocusedFull(features.playerMode==="full");
     radioGeneration.current++;
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     requestPlayback(true);
@@ -613,15 +626,27 @@ export default function App() {
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     if (playID.current === "starting") playID.current = "";
     audio.current?.pause();
+    for(const media of slots.current)if(media&&media!==audio.current)media.pause();
     generation.current++;
     if (retryTimer.current) clearTimeout(retryTimer.current);
     setResolving(false);
     setBuffering(false);
     persist();
   }
+  function stopPlayback() {
+    cancelFade();
+    const id=playID.current;
+    if(id&&id!=="starting")endReport.current=api("playback/tick",{id,position:playbackPosition(),playing:false}).then(()=>{}).catch(()=>{});
+    generation.current++;
+    requestPlayback(false);
+    playID.current="";
+    for(const media of slots.current){if(media){media.pause();if(media===audio.current&&media.readyState>=1)media.currentTime=0}}
+    setPlaying(false);setBuffering(false);setResolving(false);positionRef.current=0;setPosition(0);persist();
+  }
   function playPlayback() {
     const a = audio.current;
     if (!currentRef.current || !a) return;
+    setFocusedFull(features.playerMode==="full");
     requestPlayback(true);
     retry.current = 0;
     if (sourceID.current === currentRef.current.id && a.src && !a.error)
@@ -1308,7 +1333,7 @@ export default function App() {
             if (event.currentTarget !== audio.current) return;
             const a = audio.current;
             if (!a) return;
-            if(features.crossfadeSeconds>0&&startCrossfade())return;
+            if(crossfadeRuntimeAvailable&&features.crossfadeSeconds>0&&startCrossfade())return;
             const g = gapless.current;
             if (g?.following && a.currentTime >= g.following.start) {
               if (advanceGapless()) return;
@@ -1319,6 +1344,7 @@ export default function App() {
           }}
           onEnded={(event) => {
             if (event.currentTarget !== audio.current) return;
+            if (fade.current) return;
             if (gapless.current?.following && advanceGapless()) return;
             playID.current = "";
             requestPlayback(true);
@@ -1545,7 +1571,8 @@ export default function App() {
         </div>
       </header>
       <main className="main-content">
-        {current&&features.playerMode==="full"&&<section className="full-player-stage" aria-label="Pemutar penuh"><div className="full-art"><Cover item={current} size={280}/></div><div className="full-copy"><Text size="sm" c="dimmed">SEDANG DIPUTAR</Text><h2>{current.title}</h2><p>{current.artist}</p><Group><Button variant="light" onClick={()=>setCoverDetails(!coverDetails)}>Detail cover</Button><Button variant="light" onClick={toggleFullscreen}>Layar penuh</Button></Group>{coverDetails&&<Text size="sm" c="dimmed">{current.album||"Album tidak tersedia"}</Text>}</div><Tabs defaultValue="next" className="full-player-tabs"><Tabs.List><Tabs.Tab value="next">Up next</Tabs.Tab><Tabs.Tab value="lyrics">Lirik</Tabs.Tab></Tabs.List><Tabs.Panel value="next"><div className="full-up-next">{state.queue.slice(state.index+1).length?state.queue.slice(state.index+1).map((item,i)=><button key={`${item.id}-${i}`} onClick={()=>pickQueue(state.index+1+i)}><Cover item={item} size={42}/><span><strong>{item.title}</strong><small>{item.artist}</small></span></button>):<Text size="sm" c="dimmed">Tidak ada lagu berikutnya.</Text>}</div></Tabs.Panel><Tabs.Panel value="lyrics"><LyricsPanel item={current} position={position} seek={seekPlayback}/></Tabs.Panel></Tabs></section>}
+        {current&&features.playerMode==="full"&&focusedFull?<FullPlayerView item={current} queue={state.queue} index={state.index} position={position} seek={seekPlayback} onBack={()=>setFocusedFull(false)} onPick={pickQueue} onFullscreen={toggleFullscreen} reduceMotion={features.reduceMotion}/>:<>
+        {current&&features.playerMode==="full"&&<Button className="reopen-full-player" onClick={()=>setFocusedFull(true)}>Buka pemutar penuh · {current.title}</Button>}
         {!online && (
           <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md">
             Koneksi terputus. Musik akan dicoba lagi setelah koneksi kembali
@@ -1769,6 +1796,7 @@ export default function App() {
         <footer className="content-footer">
           YouTube Music Desktop<span>Ruang dengar pribadi.</span>
         </footer>
+        </>}
       </main>
       {state.queueOpen && (
         <aside className="queue-panel" aria-label="Antrean pemutaran">
@@ -1977,6 +2005,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-tools">
+          <IconButton label="Stop" onClick={stopPlayback}><Square size={16} fill="currentColor"/></IconButton>
           <IconButton label="Fullscreen" onClick={toggleFullscreen}><ExternalLink size={17}/></IconButton>
           <IconButton label="Lirik" active={lyricsOpen} onClick={()=>setLyricsOpen(true)}><Music2 size={18}/></IconButton>
           <IconButton
@@ -2032,7 +2061,7 @@ export default function App() {
           </div>
         )}
       </footer>
-      <Modal opened={lyricsOpen} onClose={()=>setLyricsOpen(false)} title={current?.title||"Lirik"} centered size="lg"><LyricsPanel item={current} position={position} seek={seekPlayback}/></Modal>
+      <Modal opened={lyricsOpen} onClose={()=>setLyricsOpen(false)} title={current?.title||"Lirik"} centered size="lg"><LyricsPanel item={current} position={position} seek={seekPlayback} reduceMotion={features.reduceMotion}/></Modal>
       <Modal opened={createPlaylist} onClose={()=>setCreatePlaylist(false)} title="Buat playlist"><Stack><TextInput label="Nama playlist" value={playlistName} onChange={e=>setPlaylistName(e.currentTarget.value)}/><Button disabled={!playlistName.trim()} onClick={()=>void perform("playlist-create",async()=>{const created=await api<{playlistId:string}>("playlist/create",{title:playlistName,description:"",privacy:"PRIVATE"});if(!created.playlistId)throw new Error("Layanan tidak mengembalikan ID playlist");setCreatePlaylist(false);setPlaylistName("");setReload(n=>n+1)})}>Buat</Button></Stack></Modal>
       <Modal
         opened={login}
@@ -2087,6 +2116,7 @@ export default function App() {
             <Tabs.Tab value="account">Akun</Tabs.Tab>
             <Tabs.Tab value="playback">Pemutaran</Tabs.Tab>
             <Tabs.Tab value="scrobble">Last.fm</Tabs.Tab>
+            <Tabs.Tab value="integrations">Integrasi</Tabs.Tab>
             <Tabs.Tab value="library-tools">Koleksi & cache</Tabs.Tab>
             <Tabs.Tab value="replay" onClick={()=>void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)}>Replay</Tabs.Tab>
           </Tabs.List>
@@ -2157,12 +2187,12 @@ export default function App() {
               </Button>
             </Stack>
           </Tabs.Panel>
+          <Tabs.Panel value="integrations"><IntegrationPanel features={features} update={updateFeatures}/></Tabs.Panel>
           <Tabs.Panel value="playback">
             <Stack>
               <Select label="Mode player" data={[{value:"full",label:"Penuh"},{value:"compact",label:"Ringkas"}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
               <Switch label="Kurangi animasi" checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
-              <Text size="sm">Crossfade · {features.crossfadeSeconds}s</Text>
-              <Slider min={0} max={12} step={1} value={features.crossfadeSeconds} aria-label="Durasi crossfade" label={v=>`${v}s`} onChange={v=>{if(v>0&&gapless.current)fallbackStream("crossfade-enabled");updateFeatures({crossfadeSeconds:v})}}/>
+              <Text size="sm" c="dimmed">Crossfade sementara dinonaktifkan. Output tetap memakai satu sesi player bersama.</Text>
               <Select label="Tema" data={[{value:"system",label:"Sistem"},{value:"light",label:"Terang"},{value:"dark",label:"Gelap"}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
               <Select
                 label="Preferensi kualitas audio"

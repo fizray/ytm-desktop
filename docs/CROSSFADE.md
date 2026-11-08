@@ -1,7 +1,7 @@
 # Shared output crossfade
 
-The player preference `crossfadeSeconds` accepts zero through twelve seconds and is persisted through `PUT /api/preferences`. Zero keeps the existing single-element WebM/Opus MediaSource path where supported. A positive duration disables that single-decoder path and uses the already-warmed second HTML audio element. Both elements use WebView's shared default output.
+The backend preference `crossfadeSeconds` accepts zero through twelve seconds. The frontend currently forces its runtime value to zero and keeps crossfade controls unavailable because cancellation is not reliable yet. The active playback path therefore uses the existing shared player, including its supported MediaSource gapless route.
 
-At the end of the current track, the app starts the next element and applies equal-power cosine/sine volume curves. The queue index, stream details, and playback reporting move to the next item after the fade. Pause, stop, queue replacement, seek, and volume changes cancel an in-progress fade and pause the spare element. There is no output-device or exclusive-mode selection in this implementation.
+The equal-power ramp prototype remains in source but is not activated. A browser fixture reproduced a cancellation race where the old element paused but the spare element continued playing (`audio.paused` values `[true, false]`) after Pause. Stop showed the same fixture failure. Crossfade must stay disabled until that handoff race is fixed and proven.
 
-`frontend/e2e/crossfade.spec.ts` uses the local synthetic Opus fixture. It checks that the crossfade preference selects the two-element route, the next item becomes active, playback reporting starts the next session, and the previous element is paused. This is browser fixture evidence; it does not measure physical output timing or sample-accurate Windows mixer behavior.
+`frontend/e2e/crossfade.spec.ts` and the cancellation case in `frontend/e2e/extended-features.spec.ts` remain skipped with the reproduced issue in the skip reason. There is no physical output timing or Windows mixer evidence for crossfade.
