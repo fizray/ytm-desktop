@@ -16,7 +16,7 @@ const maxImageBytes int64 = 10 << 20
 
 func cacheImage(ctx context.Context, cache *music.DiskCache, client *http.Client, raw string) ([]byte, string, error) {
 	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || u.User != nil || !imageHostAllowed(u.Hostname()) {
+	if e != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || !imageHostAllowed(u.Hostname()) {
 		return nil, "", errors.New("image host denied")
 	}
 	if b, ok := cache.GetAny(raw, 0, -1); ok {
@@ -57,4 +57,15 @@ func imageHostAllowed(host string) bool {
 	}
 	return false
 }
-func imageClient() *http.Client { return &http.Client{Timeout: 8 * time.Second} }
+func imageClient() *http.Client {
+	return &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many image redirects")
+		}
+		u := req.URL
+		if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") || !imageHostAllowed(u.Hostname()) {
+			return errors.New("image redirect host denied")
+		}
+		return nil
+	}}
+}

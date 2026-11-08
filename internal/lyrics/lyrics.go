@@ -48,9 +48,11 @@ type Provider interface {
 	Lookup(context.Context, Track) (Document, error)
 }
 type Config struct {
-	Priority []string
-	Disabled map[string]bool
-	Timeout  time.Duration
+	Priority    []string
+	Disabled    map[string]bool
+	Timeout     time.Duration
+	PreferWords bool
+	Offset      time.Duration
 }
 type Service struct {
 	providers map[string]Provider
@@ -75,12 +77,13 @@ func (s *Service) Configure(c Config) {
 	}
 	s.mu.Lock()
 	s.cfg = c
+	s.cache = map[string]Document{}
 	s.mu.Unlock()
 }
 func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Document, []Status, error) {
 	s.mu.Lock()
 	cfg := s.cfg
-	key := t.ID + "\x00" + t.Title + "\x00" + t.Artist
+	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", t.ID, t.Title, t.Artist, t.Album, t.Duration)
 	if selected == "" {
 		if d, ok := s.cache[key]; ok {
 			s.mu.Unlock()
@@ -93,6 +96,7 @@ func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Documen
 		order = []string{selected}
 	}
 	statuses := []Status{}
+	var plainFallback *Document
 	for _, id := range order {
 		p, ok := s.providers[id]
 		if !ok {
@@ -117,6 +121,39 @@ func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Documen
 		d.Track = t
 		d.Provider = id
 		statuses = append(statuses, Status{Provider: id, Enabled: true, State: "ok"})
+		for i := range d.Lines {
+			d.Lines[i].Start += cfg.Offset
+			if d.Lines[i].Start < 0 {
+				d.Lines[i].Start = 0
+			}
+			for j := range d.Lines[i].Words {
+				d.Lines[i].Words[j].Start += cfg.Offset
+				if d.Lines[i].Words[j].Start < 0 {
+					d.Lines[i].Words[j].Start = 0
+				}
+			}
+		}
+		if cfg.PreferWords && len(d.Lines) > 0 {
+			hasWords := false
+			for _, line := range d.Lines {
+				if len(line.Words) > 0 {
+					hasWords = true
+					break
+				}
+			}
+			if !hasWords {
+				cp := d
+				plainFallback = &cp
+				continue
+			}
+		}
+		s.mu.Lock()
+		s.cache[key] = d
+		s.mu.Unlock()
+		return d, statuses, nil
+	}
+	if plainFallback != nil {
+		d := *plainFallback
 		s.mu.Lock()
 		s.cache[key] = d
 		s.mu.Unlock()
@@ -247,14 +284,24 @@ func ReadEmbedded(path string, maxBytes int64) (Document, error) {
 	if int64(len(b)) > maxBytes {
 		return Document{}, errors.New("lyrics file exceeds size limit")
 	}
-	ext := strings.ToLower(path[strings.LastIndex(path, ".")+1:])
+	return ReadEmbeddedBytes(path, b)
+}
+
+func ReadEmbeddedBytes(name string, b []byte) (Document, error) {
+	if len(b) > 16<<20 {
+		return Document{}, errors.New("lyrics file exceeds size limit")
+	}
+	ext := strings.ToLower(name[strings.LastIndex(name, ".")+1:])
 	if ext == "lrc" {
 		return Document{Provider: "embedded", Lines: ParseLRC(string(b)), Plain: strings.TrimSpace(string(b))}, nil
 	}
 	if ext == "txt" {
 		return Document{Provider: "embedded", Plain: strings.TrimSpace(string(b))}, nil
 	}
-	return Document{}, errors.New("supported embedded formats: .lrc and .txt; ID3 extraction is not implemented")
+	if ext == "mp3" || strings.HasPrefix(string(b), "ID3") {
+		return ParseID3Lyrics(b)
+	}
+	return Document{}, errors.New("supported embedded formats: .mp3, .lrc and .txt")
 }
 
 // PlainProvider adapts a caller-supplied YouTube Music lyric fetcher without coupling this package to session internals.

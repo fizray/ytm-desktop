@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -41,6 +42,7 @@ type Backend struct {
 	catalogMu     sync.Mutex
 	searchHistory []string
 	Lyrics        *lyrics.Service
+	Translator    *lyrics.Translator
 	mu            sync.Mutex
 	play          *playSession
 	authMu        sync.Mutex
@@ -132,35 +134,9 @@ func New(dir string) (*Backend, error) {
 	if e != nil {
 		return nil, e
 	}
-	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) {
-		raw, e := c.Request(ctx, "next", map[string]any{"videoId": t.ID, "isAudioOnly": true})
-		if e != nil {
-			return "", e
-		}
-		found := ""
-		var walk func(any)
-		walk = func(v any) {
-			switch x := v.(type) {
-			case map[string]any:
-				if d, ok := x["musicDescriptionShelfRenderer"]; ok && found == "" {
-					found = musicText(d)
-				}
-				for _, child := range x {
-					walk(child)
-				}
-			case []any:
-				for _, child := range x {
-					walk(child)
-				}
-			}
-		}
-		walk(raw)
-		if found == "" {
-			return "", errors.New("YouTube Music plain lyrics unavailable")
-		}
-		return found, nil
-	}}}, lyrics.Config{Priority: []string{"lrclib", "youtube-music"}})
-	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService}, nil
+	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) { return ytmLyricsFetch(ctx, c, t) }}}, lyrics.Config{Priority: features.LyricsProviders, Disabled: features.LyricsDisabled, PreferWords: features.LyricsPreferWords, Offset: time.Duration(features.LyricsOffsetSeconds) * time.Second})
+	translator := lyrics.NewTranslator(s)
+	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -225,6 +201,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	})
 	b.registerCatalog(mux)
 	b.registerIntegrationRoutes(mux)
+	b.registerLyricsRoutes(mux)
 	mux.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
 		title := r.URL.Query().Get("title")
@@ -252,13 +229,23 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	})
 	mux.HandleFunc("PUT /api/preferences", func(w http.ResponseWriter, r *http.Request) {
 		var v Features
-		if decode(r, &v) != nil || v.Validate() != nil {
+		raw, e := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		_ = r.Body.Close()
+		provided := map[string]json.RawMessage{}
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.DisallowUnknownFields()
+		if e != nil || d.Decode(&v) != nil || json.Unmarshal(raw, &provided) != nil {
 			failure(w, 400, errors.New("Pengaturan tidak valid"))
 			return
 		}
 		b.mu.Lock()
 		previous := b.Features
 		b.mu.Unlock()
+		preserveOmittedFeatures(&v, previous, provided)
+		if v.Validate() != nil {
+			failure(w, 400, errors.New("Pengaturan tidak valid"))
+			return
+		}
 		if e := b.Resolver.SetAudioCacheLimit(v.AudioCacheBytes); e != nil {
 			failure(w, 400, e)
 			return
@@ -277,6 +264,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		b.mu.Lock()
 		b.Features = v
 		b.mu.Unlock()
+		b.configureLyrics(v)
 		jsonOut(w, v)
 	})
 	mux.HandleFunc("GET /api/cache", func(w http.ResponseWriter, r *http.Request) {
@@ -756,6 +744,60 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json.RawMessage) {
+	if _, ok := raw["scrobbleMinTrackSeconds"]; !ok {
+		v.ScrobbleMinTrackSeconds = previous.ScrobbleMinTrackSeconds
+	}
+	if _, ok := raw["scrobbleMinListenedSeconds"]; !ok {
+		v.ScrobbleMinListenedSeconds = previous.ScrobbleMinListenedSeconds
+	}
+	if _, ok := raw["scrobbleMinPercent"]; !ok {
+		v.ScrobbleMinPercent = previous.ScrobbleMinPercent
+	}
+	if _, ok := raw["scrobblePrimaryArtist"]; !ok {
+		v.ScrobblePrimaryArtist = previous.ScrobblePrimaryArtist
+	}
+	if _, ok := raw["listenBrainzEnabled"]; !ok {
+		v.ListenBrainzEnabled = previous.ListenBrainzEnabled
+	}
+	if _, ok := raw["discordEnabled"]; !ok {
+		v.DiscordEnabled = previous.DiscordEnabled
+	}
+	if _, ok := raw["discordClientId"]; !ok {
+		v.DiscordClientID = previous.DiscordClientID
+	}
+	if _, ok := raw["discordActivity"]; !ok {
+		v.DiscordActivity = previous.DiscordActivity
+	}
+	if _, ok := raw["discordShowButtons"]; !ok {
+		v.DiscordShowButtons = previous.DiscordShowButtons
+	}
+	if _, ok := raw["lyricsProviders"]; !ok {
+		v.LyricsProviders = previous.LyricsProviders
+	}
+	if _, ok := raw["lyricsDisabled"]; !ok {
+		v.LyricsDisabled = previous.LyricsDisabled
+	}
+	if _, ok := raw["lyricsPreferWords"]; !ok {
+		v.LyricsPreferWords = previous.LyricsPreferWords
+	}
+	if _, ok := raw["lyricsOffsetSeconds"]; !ok {
+		v.LyricsOffsetSeconds = previous.LyricsOffsetSeconds
+	}
+	if _, ok := raw["lyricsTranslationUrl"]; !ok {
+		v.LyricsTranslationURL = previous.LyricsTranslationURL
+	}
+	if _, ok := raw["lyricsTranslationTarget"]; !ok {
+		v.LyricsTranslationTarget = previous.LyricsTranslationTarget
+	}
+	if _, ok := raw["lyricsRomanizationUrl"]; !ok {
+		v.LyricsRomanizationURL = previous.LyricsRomanizationURL
+	}
+	if _, ok := raw["lyricsRomanizationLanguage"]; !ok {
+		v.LyricsRomanizationLanguage = previous.LyricsRomanizationLanguage
+	}
 }
 func validVideo(id string) bool { return regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`).MatchString(id) }
 func (b *Backend) completeGoogle(w http.ResponseWriter, r *http.Request) {

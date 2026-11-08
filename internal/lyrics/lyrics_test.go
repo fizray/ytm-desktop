@@ -28,6 +28,26 @@ func TestLRCLIBSyncAndPlainAndTimeoutFallback(t *testing.T) {
 	}
 }
 
+func TestLookupConfigInvalidatesCacheAndPrefersWordTiming(t *testing.T) {
+	plain := ProviderFunc{id: "plain", fn: func(context.Context, Track) (Document, error) {
+		return Document{Plain: "plain", Lines: []Line{{Start: time.Second, Text: "plain"}}}, nil
+	}}
+	words := ProviderFunc{id: "words", fn: func(context.Context, Track) (Document, error) {
+		return Document{Plain: "sync", Lines: []Line{{Start: time.Second, Text: "sync", Words: []Word{{Text: "sync", Start: time.Second}}}}}, nil
+	}}
+	s := New([]Provider{plain, words}, Config{Priority: []string{"plain", "words"}})
+	track := Track{Title: "Song", Artist: "Artist", Album: "Album", Duration: time.Minute}
+	d, _, e := s.Lookup(context.Background(), track, "")
+	if e != nil || d.Provider != "plain" {
+		t.Fatalf("expected default provider: %+v %v", d, e)
+	}
+	s.Configure(Config{Priority: []string{"plain", "words"}, PreferWords: true, Offset: 2 * time.Second})
+	d, _, e = s.Lookup(context.Background(), track, "")
+	if e != nil || d.Provider != "words" || d.Lines[0].Start != 3*time.Second || d.Lines[0].Words[0].Start != 3*time.Second {
+		t.Fatalf("preference cache/timing failed: %+v %v", d, e)
+	}
+}
+
 type ProviderFunc struct {
 	id string
 	fn func(context.Context, Track) (Document, error)

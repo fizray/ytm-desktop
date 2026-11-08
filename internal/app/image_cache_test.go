@@ -1,6 +1,8 @@
 package app
 
 import (
+	"net/http"
+	"net/url"
 	"testing"
 	"ytmusic-desktop/internal/music"
 )
@@ -27,5 +29,17 @@ func TestImageCacheHostAllowlistAndDiskReuse(t *testing.T) {
 	got, ok := c.GetAny("https://i.ytimg.com/a", 0, -1)
 	if !ok || string(got) != string(data) {
 		t.Fatal("disk image cache miss")
+	}
+}
+
+func TestImageRedirectRechecksAllowlist(t *testing.T) {
+	check := imageClient().CheckRedirect
+	bad, _ := url.Parse("https://attacker.example/img")
+	if e := check(&http.Request{URL: bad}, []*http.Request{{}}); e == nil {
+		t.Fatal("redirect escaped host allowlist")
+	}
+	good, _ := url.Parse("https://i.ytimg.com/img")
+	if e := check(&http.Request{URL: good}, []*http.Request{{}}); e != nil {
+		t.Fatalf("allowed image redirect rejected: %v", e)
 	}
 }
