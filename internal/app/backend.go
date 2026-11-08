@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"ytmusic-desktop/internal/auth"
+	"ytmusic-desktop/internal/integrations"
 	"ytmusic-desktop/internal/lyrics"
 	"ytmusic-desktop/internal/model"
 	"ytmusic-desktop/internal/music"
@@ -32,6 +33,8 @@ type Backend struct {
 	ImageCache    *music.DiskCache
 	Browser       *auth.Browser
 	LastFM        *scrobble.Manager
+	ListenBrainz  *integrations.ListenBrainz
+	Discord       *integrations.Discord
 	History       *music.History
 	LocalHistory  *store.ListeningHistoryStore
 	Features      Features
@@ -78,15 +81,16 @@ func musicText(v any) string {
 }
 
 type playSession struct {
-	ID        string
-	Track     model.Item
-	Timestamp int64
-	Last      time.Time
-	Position  float64
-	Playing   bool
-	Listened  float64
-	Submitted bool
-	Excluded  bool
+	ID          string
+	Track       model.Item
+	Timestamp   int64
+	Last        time.Time
+	Position    float64
+	Playing     bool
+	Listened    float64
+	Submitted   bool
+	LBSubmitted bool
+	Excluded    bool
 }
 
 func New(dir string) (*Backend, error) {
@@ -156,7 +160,7 @@ func New(dir string) (*Backend, error) {
 		}
 		return found, nil
 	}}}, lyrics.Config{Priority: []string{"lrclib", "youtube-music"}})
-	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService}, nil
+	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -166,9 +170,13 @@ func (b *Backend) Run(ctx context.Context) {
 		for {
 			select {
 			case <-ctx.Done():
+				b.LastFM.Flush(context.Background())
+				b.ListenBrainz.Flush(context.Background())
+				b.Discord.Clear()
 				return
 			case <-ticker.C:
 				b.LastFM.Flush(ctx)
+				b.ListenBrainz.Flush(ctx)
 			}
 		}
 	}()
@@ -216,6 +224,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		_, _ = w.Write(data)
 	})
 	b.registerCatalog(mux)
+	b.registerIntegrationRoutes(mux)
 	mux.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
 		title := r.URL.Query().Get("title")
@@ -823,7 +832,12 @@ func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
 		b.History.End(previous.ID)
 	}
 	b.History.Start(id, t.ID)
-	go b.LastFM.NowPlaying(context.Background(), t)
+	go b.LastFM.NowPlaying(context.Background(), primaryArtist(t, b.featureSnapshot().ScrobblePrimaryArtist))
+	f := b.featureSnapshot()
+	if f.ListenBrainzEnabled {
+		go b.ListenBrainz.SubmitPlayingNow(context.Background(), primaryArtist(t, f.ScrobblePrimaryArtist))
+	}
+	b.updateDiscord(context.Background(), f, &playSession{Track: t, Position: 0, Playing: true})
 	jsonOut(w, map[string]string{"id": id})
 }
 func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
@@ -847,16 +861,32 @@ func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
 	delta := ListenedDelta(now.Sub(p.Last).Seconds(), v.Position-p.Position, p.Playing)
 	p.Listened += delta
 	p.Last = now
+	prevPlaying := p.Playing
 	p.Position = v.Position
 	p.Playing = v.Playing
-	if !p.Submitted && !p.Excluded && scrobble.Eligible(p.Track.Duration, p.Listened) {
-		if e := b.LastFM.Enqueue(p.ID, p.Track, p.Timestamp); e != nil {
+	f := b.featureSnapshot()
+	eligibility := scrobble.Policy{MinTrackSeconds: f.ScrobbleMinTrackSeconds, MinListenedSeconds: float64(f.ScrobbleMinListenedSeconds), MinPercent: float64(f.ScrobbleMinPercent)}
+	if !p.Submitted && !p.Excluded && scrobble.EligibleWithPolicy(p.Track.Duration, p.Listened, eligibility) {
+		if e := b.LastFM.Enqueue(p.ID, primaryArtist(p.Track, f.ScrobblePrimaryArtist), p.Timestamp); e != nil {
 			b.mu.Unlock()
 			failure(w, 500, e)
 			return
 		}
 		p.Submitted = true
 		go b.LastFM.Flush(context.Background())
+	}
+	if f.ListenBrainzEnabled && !p.LBSubmitted && scrobble.EligibleWithPolicy(p.Track.Duration, p.Listened, eligibility) {
+		if e := b.ListenBrainz.QueueListen(p.ID, primaryArtist(p.Track, f.ScrobblePrimaryArtist), p.Timestamp); e != nil {
+			b.mu.Unlock()
+			failure(w, 500, e)
+			return
+		}
+		p.LBSubmitted = true
+		go b.ListenBrainz.Flush(context.Background())
+	}
+	if prevPlaying != v.Playing {
+		cp := *p
+		go b.updateDiscord(context.Background(), f, &cp)
 	}
 	b.mu.Unlock()
 	b.History.Tick(v.ID, v.Position, delta, v.Playing)

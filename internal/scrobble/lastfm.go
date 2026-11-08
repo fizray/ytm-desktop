@@ -76,12 +76,34 @@ func Signature(v url.Values, secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 func Eligible(duration int, listened float64) bool {
-	if duration <= 30 {
+	return EligibleWithPolicy(duration, listened, Policy{})
+}
+
+// Policy controls local eligibility while retaining ListenBrainz/Last.fm's
+// default half-track-or-four-minutes rule.
+type Policy struct {
+	MinTrackSeconds    int
+	MinListenedSeconds float64
+	MinPercent         float64
+}
+
+func EligibleWithPolicy(duration int, listened float64, p Policy) bool {
+	minimum := p.MinTrackSeconds
+	if minimum == 0 {
+		minimum = 30
+	}
+	if duration <= minimum || listened < p.MinListenedSeconds {
 		return false
 	}
 	threshold := float64(duration) / 2
 	if threshold > 240 {
 		threshold = 240
+	}
+	if p.MinPercent > 0 {
+		percentThreshold := float64(duration) * p.MinPercent / 100
+		if percentThreshold > threshold {
+			threshold = percentThreshold
+		}
 	}
 	return listened >= threshold
 }

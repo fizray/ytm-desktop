@@ -1,28 +1,47 @@
 package app
 
 import "errors"
+import "strconv"
+import "strings"
 
 type Features struct {
-	Version          int      `json:"version"`
-	HiddenShelves    []string `json:"hiddenShelves"`
-	HideVideos       bool     `json:"hideVideos"`
-	MusicOnly        bool     `json:"musicOnly"`
-	Theme            string   `json:"theme"`
-	Font             string   `json:"font"`
-	ReduceMotion     bool     `json:"reduceMotion"`
-	PlayerMode       string   `json:"playerMode"`
-	Language         string   `json:"language"`
-	CrossfadeSeconds int      `json:"crossfadeSeconds"`
-	AudioCacheBytes  int64    `json:"audioCacheBytes"`
-	ImageCacheBytes  int64    `json:"imageCacheBytes"`
+	Version                    int      `json:"version"`
+	HiddenShelves              []string `json:"hiddenShelves"`
+	HideVideos                 bool     `json:"hideVideos"`
+	MusicOnly                  bool     `json:"musicOnly"`
+	Theme                      string   `json:"theme"`
+	Font                       string   `json:"font"`
+	ReduceMotion               bool     `json:"reduceMotion"`
+	PlayerMode                 string   `json:"playerMode"`
+	Language                   string   `json:"language"`
+	CrossfadeSeconds           int      `json:"crossfadeSeconds"`
+	AudioCacheBytes            int64    `json:"audioCacheBytes"`
+	ImageCacheBytes            int64    `json:"imageCacheBytes"`
+	ScrobbleMinTrackSeconds    int      `json:"scrobbleMinTrackSeconds"`
+	ScrobbleMinListenedSeconds int      `json:"scrobbleMinListenedSeconds"`
+	ScrobbleMinPercent         int      `json:"scrobbleMinPercent"`
+	ScrobblePrimaryArtist      bool     `json:"scrobblePrimaryArtist"`
+	ListenBrainzEnabled        bool     `json:"listenBrainzEnabled"`
+	DiscordEnabled             bool     `json:"discordEnabled"`
+	DiscordClientID            string   `json:"discordClientId"`
+	DiscordActivity            string   `json:"discordActivity"`
+	DiscordShowButtons         bool     `json:"discordShowButtons"`
 }
 
 func DefaultFeatures() Features {
-	return Features{Version: 1, HiddenShelves: []string{}, Theme: "system", Font: "system", PlayerMode: "full", Language: "id", AudioCacheBytes: 512 << 20, ImageCacheBytes: 128 << 20}
+	return Features{Version: 1, HiddenShelves: []string{}, Theme: "system", Font: "system", PlayerMode: "full", Language: "id", AudioCacheBytes: 512 << 20, ImageCacheBytes: 128 << 20, ScrobbleMinTrackSeconds: 30, DiscordActivity: "track"}
 }
 func (f Features) Validate() error {
-	if f.Version != 1 || len(f.HiddenShelves) > 100 || f.Theme != "system" && f.Theme != "light" && f.Theme != "dark" || f.Font != "system" && f.Font != "sans" && f.Font != "serif" || f.PlayerMode != "full" && f.PlayerMode != "compact" || len(f.Language) > 16 || f.CrossfadeSeconds < 0 || f.CrossfadeSeconds > 12 || f.AudioCacheBytes < 1<<20 || f.AudioCacheBytes > 20<<30 || f.ImageCacheBytes < 1<<20 || f.ImageCacheBytes > 4<<30 {
+	if f.Version != 1 || len(f.HiddenShelves) > 100 || f.Theme != "system" && f.Theme != "light" && f.Theme != "dark" || f.Font != "system" && f.Font != "sans" && f.Font != "serif" || f.PlayerMode != "full" && f.PlayerMode != "compact" || len(f.Language) > 16 || f.CrossfadeSeconds < 0 || f.CrossfadeSeconds > 12 || f.AudioCacheBytes < 1<<20 || f.AudioCacheBytes > 20<<30 || f.ImageCacheBytes < 1<<20 || f.ImageCacheBytes > 4<<30 || f.ScrobbleMinTrackSeconds < 0 || f.ScrobbleMinTrackSeconds > 3600 || f.ScrobbleMinListenedSeconds < 0 || f.ScrobbleMinListenedSeconds > 3600 || f.ScrobbleMinPercent < 0 || f.ScrobbleMinPercent > 100 || len(f.DiscordClientID) > 32 || f.DiscordActivity != "track" && f.DiscordActivity != "artist" && f.DiscordActivity != "app" {
 		return errors.New("invalid preferences")
+	}
+	if f.DiscordEnabled && (len(f.DiscordClientID) < 17 || len(f.DiscordClientID) > 20 || strings.Trim(f.DiscordClientID, "0123456789") != "") {
+		return errors.New("invalid Discord application ID")
+	}
+	if f.DiscordClientID != "" {
+		if _, err := strconv.ParseUint(f.DiscordClientID, 10, 64); err != nil {
+			return errors.New("invalid Discord application ID")
+		}
 	}
 	for _, s := range f.HiddenShelves {
 		if len(s) == 0 || len(s) > 120 {
