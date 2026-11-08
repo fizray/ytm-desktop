@@ -172,6 +172,17 @@ func (r *Resolver) ServeAudio(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "Stream kedaluwarsa", 410)
 		return
 	}
+	r.mu.Lock()
+	cache := r.diskCache
+	r.mu.Unlock()
+	if cache != nil && req.Method != "HEAD" {
+		key := s.cacheID + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
+		if s.cacheID == "" {
+			key = s.remote + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
+		}
+		release := cache.Pin(key)
+		defer release()
+	}
 	start, end := int64(0), s.length-1
 	partial := false
 	if value := req.Header.Get("Range"); value != "" {

@@ -39,3 +39,29 @@ func TestDiskCacheStoresOnlyCompleteRangeAndEnforcesLimit(t *testing.T) {
 		t.Fatalf("clear left %d bytes, err=%v", used, err)
 	}
 }
+
+func TestDiskCachePinsActiveRenditionAndDoesNotGrowPastCap(t *testing.T) {
+	c, e := NewDiskCache(filepath.Join(t.TempDir(), "pinned"), 1<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := make([]byte, 700<<10)
+	if e = c.Put("active", 0, a); e != nil {
+		t.Fatal(e)
+	}
+	release := c.Pin("active")
+	defer release()
+	if e = c.Put("other", 0, a); e != nil {
+		t.Fatal(e)
+	}
+	used, limit, e := c.Usage()
+	if e != nil || used > limit {
+		t.Fatalf("unbounded cache: %d/%d %v", used, limit, e)
+	}
+	if _, ok := c.Get("active", 0, len(a)); !ok {
+		t.Fatal("evicted active rendition")
+	}
+	if _, ok := c.Get("other", 0, len(a)); ok {
+		t.Fatal("kept new chunk after pinned data filled cache")
+	}
+}

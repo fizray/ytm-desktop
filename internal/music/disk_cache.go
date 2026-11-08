@@ -18,6 +18,7 @@ type DiskCache struct {
 	mu       sync.Mutex
 	root     string
 	maxBytes int64
+	pinned   map[string]int
 }
 
 func NewDiskCache(root string, maxBytes int64) (*DiskCache, error) {
@@ -27,8 +28,27 @@ func NewDiskCache(root string, maxBytes int64) (*DiskCache, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	return &DiskCache{root: root, maxBytes: maxBytes}, nil
+	return &DiskCache{root: root, maxBytes: maxBytes, pinned: map[string]int{}}, nil
 }
+
+func (c *DiskCache) Pin(key string) func() {
+	key = cacheHash(key)
+	c.mu.Lock()
+	c.pinned[key]++
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		if c.pinned[key] <= 1 {
+			delete(c.pinned, key)
+		} else {
+			c.pinned[key]--
+		}
+		_ = c.evictLocked()
+		c.mu.Unlock()
+	}
+}
+
+func cacheHash(key string) string { h := sha256.Sum256([]byte(key)); return hex.EncodeToString(h[:]) }
 
 func (c *DiskCache) chunkPath(key string, offset int64) string {
 	h := sha256.Sum256([]byte(key))
@@ -62,7 +82,11 @@ func (c *DiskCache) Put(key string, offset int64, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return c.evictLocked()
+	if err := c.evictLocked(); err != nil {
+		_ = os.Remove(p)
+		return err
+	}
+	return nil
 }
 
 func (c *DiskCache) Clear() error {
@@ -103,6 +127,11 @@ func (c *DiskCache) evictLocked() error {
 			return e
 		}
 		if i.Mode().IsRegular() && strings.HasSuffix(p, ".chunk") {
+			key := filepath.Base(filepath.Dir(p))
+			if c.pinned[key] > 0 {
+				used += i.Size()
+				return nil
+			}
 			files = append(files, entry{p, i.Size(), i.ModTime()})
 			used += i.Size()
 		}
