@@ -1,0 +1,19 @@
+import {test,expect} from '@playwright/test';
+// @ts-expect-error shared JavaScript test fixture
+import {gaplessFixture} from './gapless-fixture.mjs';
+test.use({baseURL:'http://127.0.0.1:5173'});
+
+test('matched cover colors tint sidebar, header, queue and player surfaces',async({page})=>{
+ const fixture=await gaplessFixture(page);
+ await page.route('**/api/artwork?**',route=>{const title=new URL(route.request().url()).searchParams.get('title')||'Gapless A';return route.fulfill({json:{result:{albumArtworkUrl:`https://is1-ssl.mzstatic.com/image/${encodeURIComponent(title)}.svg`},statuses:[{provider:'itunes',state:'matched'}]}})});
+ await page.route('**/api/image?**',route=>{const url=new URL(route.request().url()).searchParams.get('url')||'';const color=decodeURIComponent(url).includes('Gapless B')?'#2459e8':'#e42d24';return route.fulfill({status:200,contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="${color}"/></svg>`})});
+ const colors=()=>page.locator('.sidebar').evaluate(el=>({art:getComputedStyle(document.documentElement).getPropertyValue('--art-color').trim(),sidebar:getComputedStyle(el).backgroundColor,header:getComputedStyle(document.querySelector('.topbar')!).backgroundColor,player:getComputedStyle(document.querySelector('.player-bar')!).backgroundColor}));
+ try{await page.goto('/');await page.getByRole('button',{name:'Putar',exact:true}).click();await expect.poll(async()=>{const c=await colors();return c.art&&c.art!=='#e42d24'}).toBeTruthy();const first=await colors();await page.getByRole('button',{name:'Lagu berikutnya'}).click();await expect(page.getByText('Gapless B',{exact:true}).first()).toBeVisible();await expect.poll(async()=>(await colors()).art).not.toBe(first.art);const second=await colors();expect(second.sidebar).not.toBe(first.sidebar);expect(second.header).not.toBe(first.header);expect(second.player).not.toBe(first.player);await page.screenshot({path:'../artifacts/palette-artwork-b.png'})}finally{await fixture.close()}
+});
+
+test('light, dark and system theme set readable global surfaces',async({page})=>{
+ const fixture=await gaplessFixture(page);
+ const palette=()=>page.locator('.sidebar').evaluate(el=>({background:getComputedStyle(document.querySelector('.app-shell')!).backgroundColor,color:getComputedStyle(el).color,sidebar:getComputedStyle(el).backgroundColor}));
+ const luminance=(rgb:string)=>{const c=rgb.match(/[\d.]+/g)?.slice(0,3).map(Number)||[0,0,0];const linear=c.map(v=>{const x=v/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4});return .2126*linear[0]+.7152*linear[1]+.0722*linear[2]};
+ try{await page.goto('/');await page.getByRole('button',{name:/Pengaturan|Settings/}).last().click();await page.getByRole('tab',{name:/Pemutaran|Playback/}).click();const theme=page.getByRole('combobox',{name:/Tema|Theme/});await theme.click();await page.getByRole('option',{name:/Terang|Light/}).click();await expect(page.locator('.app-shell')).toHaveClass(/theme-light/);const light=await palette();expect(luminance(light.background)).toBeGreaterThan(.8);expect(luminance(light.color)).toBeLessThan(.1);const contrast=(Math.max(luminance(light.background),luminance(light.color))+.05)/(Math.min(luminance(light.background),luminance(light.color))+.05);expect(contrast).toBeGreaterThan(4.5);await page.screenshot({path:'../artifacts/palette-light.png'});await theme.click();await page.getByRole('option',{name:/Gelap|Dark/}).click();await expect(page.locator('.app-shell')).toHaveClass(/theme-dark/);expect(luminance((await palette()).background)).toBeLessThan(.1);await theme.click();await page.getByRole('option',{name:/Sistem|System/}).click();await page.emulateMedia({colorScheme:'light'});await expect.poll(async()=>luminance((await palette()).background)).toBeGreaterThan(.8)}finally{await fixture.close()}
+});
