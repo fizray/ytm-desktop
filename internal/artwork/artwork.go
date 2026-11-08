@@ -20,6 +20,9 @@ type Result struct {
 	AlbumArtworkURL  string            `json:"albumArtworkUrl,omitempty"`
 	AlbumURL         string            `json:"albumUrl,omitempty"`
 	ArtistArtworkURL string            `json:"artistArtworkUrl,omitempty"`
+	ArtistLogoURL    string            `json:"artistLogoUrl,omitempty"`
+	MotionURL        string            `json:"motionUrl,omitempty"`
+	MotionStatus     string            `json:"motionStatus,omitempty"`
 	ArtistURL        string            `json:"artistUrl,omitempty"`
 	SignatureURL     string            `json:"signatureUrl,omitempty"`
 	ReleaseDate      string            `json:"releaseDate,omitempty"`

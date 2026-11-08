@@ -93,6 +93,15 @@ func (p *AppleMusic) Lookup(ctx context.Context, q Query) (Result, error) {
 	p.mu.Lock()
 	token, storefront := p.token, p.Storefront
 	p.mu.Unlock()
+	if q.ArtistOnly {
+		v, err := p.lookupPublicArtist(ctx, q.Artist)
+		if err == nil {
+			return v, nil
+		}
+		if token == "" {
+			return Result{}, err
+		}
+	}
 	if token == "" {
 		return Result{}, ErrNotConfigured
 	}
@@ -179,6 +188,204 @@ func (p *AppleMusic) Lookup(ctx context.Context, q Query) (Result, error) {
 	}
 	out.Status = "ok"
 	return out, nil
+}
+
+func (p *AppleMusic) lookupPublicArtist(ctx context.Context, artist string) (Result, error) {
+	u, _ := url.Parse("https://itunes.apple.com/search")
+	v := u.Query()
+	v.Set("term", artist)
+	v.Set("entity", "musicArtist")
+	v.Set("limit", "5")
+	u.RawQuery = v.Encode()
+	client := boundedAppleClient(p.HTTP)
+	res, err := client.Get(u.String())
+	if err != nil {
+		return Result{}, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return Result{}, fmt.Errorf("Apple public artist search HTTP %d", res.StatusCode)
+	}
+	var search struct {
+		Results []struct {
+			Name string `json:"artistName"`
+			URL  string `json:"artistLinkUrl"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&search); err != nil {
+		return Result{}, err
+	}
+	var pageURL string
+	for _, hit := range search.Results {
+		if canon(hit.Name) == canon(artist) && matchURL(hit.URL, "music.apple.com") {
+			pageURL = hit.URL
+			break
+		}
+	}
+	if pageURL == "" {
+		return Result{}, errors.New("Apple public artist match not found")
+	}
+	page, err := client.Get(pageURL)
+	if err != nil {
+		return Result{}, err
+	}
+	defer page.Body.Close()
+	if page.StatusCode != http.StatusOK {
+		return Result{}, fmt.Errorf("Apple public artist page HTTP %d", page.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(page.Body, (4<<20)+1))
+	if err != nil || len(body) > 4<<20 {
+		return Result{}, errors.New("Apple public artist page exceeds size limit")
+	}
+	art, err := parsePublicArtistPage(body)
+	if err != nil {
+		return Result{}, err
+	}
+	motionStatus := "unavailable"
+	if art.motion != "" {
+		motionStatus = "available"
+	}
+	return Result{Provider: "apple-music", ArtistURL: pageURL, ArtistArtworkURL: art.hero, ArtistLogoURL: art.logo, MotionURL: art.motion, MotionStatus: motionStatus, Colors: art.colors, Status: "ok"}, nil
+}
+
+func boundedAppleClient(base *http.Client) *http.Client {
+	client := &http.Client{Timeout: 8 * time.Second}
+	if base != nil {
+		copy := *base
+		client = &copy
+		if client.Timeout == 0 {
+			client.Timeout = 8 * time.Second
+		}
+	}
+	previous := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || !matchURL(req.URL.String(), "music.apple.com") {
+			return errors.New("Apple public artist redirect rejected")
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		return nil
+	}
+	return client
+}
+
+type publicArtistArt struct {
+	hero, logo, motion string
+	colors             map[string]string
+}
+
+func parsePublicArtistPage(html []byte) (publicArtistArt, error) {
+	marker := strings.Index(string(html), `id="serialized-server-data"`)
+	if marker < 0 {
+		return publicArtistArt{}, errors.New("Apple public artist data missing")
+	}
+	start := strings.IndexByte(string(html[marker:]), '>')
+	if start < 0 {
+		return publicArtistArt{}, errors.New("Apple public artist data malformed")
+	}
+	start += marker + 1
+	end := strings.Index(string(html[start:]), "</script>")
+	if end < 0 {
+		return publicArtistArt{}, errors.New("Apple public artist data malformed")
+	}
+	var data any
+	if err := json.Unmarshal(html[start:start+end], &data); err != nil {
+		return publicArtistArt{}, err
+	}
+	header := findArtistHeader(data)
+	if header == nil {
+		return publicArtistArt{}, errors.New("Apple public artist header unavailable")
+	}
+	hero := dictionary(header["artwork"])
+	if len(hero) == 0 {
+		hero = dictionary(header["colorBackdropArtwork"])
+	}
+	w, _ := hero["width"].(float64)
+	h, _ := hero["height"].(float64)
+	if w <= 0 || h <= 0 {
+		return publicArtistArt{}, errors.New("Apple public artist photo unavailable")
+	}
+	heroEdge := minInt(1200, int(w))
+	heroURL := publicAppleArtwork(hero, heroEdge, int(float64(heroEdge)*h/w), "jpg")
+	if heroURL == "" {
+		return publicArtistArt{}, errors.New("Apple public artist photo URL invalid")
+	}
+	logo := dictionary(header["artistLogo"])
+	logoW, _ := logo["width"].(float64)
+	logoH, _ := logo["height"].(float64)
+	logoURL := ""
+	if logoW > 0 && logoH > 0 {
+		logoEdge := minInt(1000, int(logoW))
+		logoURL = publicAppleArtwork(logo, logoEdge, int(float64(logoEdge)*logoH/logoW), "png")
+	}
+	videoArtwork := dictionary(header["videoArtwork"])
+	motion := dictionary(videoArtwork["motionArtistSquare1x1"])["video"]
+	motionURL, _ := motion.(string)
+	if !safeAppleMotion(motionURL) {
+		motionURL = ""
+	}
+	colors := map[string]string{}
+	for dst, src := range map[string]string{"background": "bgColor", "text1": "textColor1", "text2": "textColor2", "text3": "textColor3", "text4": "textColor4"} {
+		if c, ok := hero[src].(string); ok && len(c) == 6 {
+			colors[dst] = "#" + strings.ToLower(c)
+		}
+	}
+	if c, ok := header["keyColor"].(string); ok && len(c) == 6 {
+		colors["key"] = "#" + strings.ToLower(c)
+	}
+	return publicArtistArt{hero: heroURL, logo: logoURL, motion: motionURL, colors: colors}, nil
+}
+
+func findArtistHeader(node any) map[string]any {
+	switch value := node.(type) {
+	case map[string]any:
+		if _, ok := value["artistLogo"]; ok {
+			return value
+		}
+		for _, child := range value {
+			if found := findArtistHeader(child); found != nil {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range value {
+			if found := findArtistHeader(child); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+func dictionary(v any) map[string]any {
+	obj, _ := v.(map[string]any)
+	if obj == nil {
+		return nil
+	}
+	inner, _ := obj["dictionary"].(map[string]any)
+	if inner != nil {
+		return inner
+	}
+	return obj
+}
+func publicAppleArtwork(meta map[string]any, w, h int, format string) string {
+	template, _ := meta["url"].(string)
+	if !strings.Contains(template, "{w}x{h}") || !matchURL(template, "mzstatic.com") {
+		return ""
+	}
+	template = strings.ReplaceAll(template, "{w}", strconv.Itoa(w))
+	template = strings.ReplaceAll(template, "{h}", strconv.Itoa(h))
+	template = strings.ReplaceAll(template, "{c}", "bb")
+	template = strings.ReplaceAll(template, "{f}", format)
+	return template
+}
+func safeAppleMotion(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "apple.com" || strings.HasSuffix(host, ".apple.com") || host == "apple.comscoreresearch.com" || strings.HasSuffix(host, ".apple.comscoreresearch.com")
 }
 func appleArtwork(raw string, w, h int) string {
 	if !matchURL(raw, "mzstatic.com") || !strings.Contains(raw, "/{w}x{h}") || w <= 0 || h <= 0 {

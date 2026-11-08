@@ -2,6 +2,7 @@ package artwork
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,42 @@ func TestAppleMusicCatalogMatchingAndHQArtworkTemplate(t *testing.T) {
 		t.Fatalf("Apple catalog lookup: %+v %v", v, e)
 	}
 }
+
+func TestAppleArtistUsesPublicPageWithoutDeveloperToken(t *testing.T) {
+	p, e := store.New(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	apple := NewAppleMusic(p)
+	apple.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Host {
+		case "itunes.apple.com":
+			body = `{"results":[{"artistName":"Artist","artistLinkUrl":"https://music.apple.com/us/artist/artist/123"}]}`
+		case "music.apple.com":
+			body = `<script type="application/json" id="serialized-server-data">[{"data":{"sections":[{"items":[{"artistLogo":{"dictionary":{"url":"https://is1-ssl.mzstatic.com/image/thumb/logo/{w}x{h}{c}.{f}","width":2000,"height":500}},"artwork":{"dictionary":{"url":"https://is1-ssl.mzstatic.com/image/thumb/hero/{w}x{h}{c}.{f}","width":2400,"height":1200,"bgColor":"aabbcc","textColor1":"ffffff"}},"videoArtwork":{"dictionary":{"motionArtistSquare1x1":{"video":"https://video.apple.com/clip.m3u8"}}},"keyColor":"112233"}]}]}}]</script>`
+		default:
+			t.Errorf("unexpected host %s", r.URL.Host)
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	got, err := apple.Lookup(context.Background(), Query{ArtistOnly: true, Artist: "Artist"})
+	if err != nil || got.ArtistArtworkURL != "https://is1-ssl.mzstatic.com/image/thumb/hero/1200x600bb.jpg" || got.ArtistLogoURL != "https://is1-ssl.mzstatic.com/image/thumb/logo/1000x250bb.png" || got.MotionURL != "https://video.apple.com/clip.m3u8" || got.MotionStatus != "available" || got.Colors["key"] != "#112233" {
+		t.Fatalf("public Apple artist page lookup: %+v %v", got, err)
+	}
+}
+
+func TestAppleArtistPageDoesNotRequestBeyondOriginalImageDimensions(t *testing.T) {
+	body := []byte(`<script id="serialized-server-data">[{"artistLogo":null,"artwork":{"dictionary":{"url":"https://is1-ssl.mzstatic.com/image/thumb/hero/{w}x{h}{c}.{f}","width":1050,"height":1050,"bgColor":"aabbcc"}}}]</script>`)
+	got, err := parsePublicArtistPage(body)
+	if err != nil || got.hero != "https://is1-ssl.mzstatic.com/image/thumb/hero/1050x1050bb.jpg" {
+		t.Fatalf("source dimension cap failed: %+v %v", got, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func TestITunesExactRecordingMatchAndNoHighResRewrite(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[{"trackName":"Song","artistName":"Artist","collectionName":"Album","artworkUrl100":"http://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg","releaseDate":"2019-03-02","primaryGenreName":"Rock","trackTimeMillis":180000}]}`))
