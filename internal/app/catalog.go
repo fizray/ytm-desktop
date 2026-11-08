@@ -54,4 +54,158 @@ func (b *Backend) registerCatalog(mux *http.ServeMux) {
 		}
 		jsonOut(w, music.ParseSuggestions(raw))
 	})
+	auth := func(w http.ResponseWriter) bool {
+		if b.Music.Session().Cookies == "" || b.Music.Expired() {
+			failure(w, 401, errors.New("Masuk Google untuk mengubah library"))
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("POST /api/playlist/create", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w) {
+			return
+		}
+		var v struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Privacy     string `json:"privacy"`
+		}
+		if decode(r, &v) != nil || v.Title == "" || len(v.Title) > 150 || strings.ContainsAny(v.Title, "<>") || len(v.Description) > 5000 {
+			failure(w, 400, errors.New("Detail playlist tidak valid"))
+			return
+		}
+		if v.Privacy == "" {
+			v.Privacy = "PRIVATE"
+		}
+		if v.Privacy != "PRIVATE" && v.Privacy != "PUBLIC" && v.Privacy != "UNLISTED" {
+			failure(w, 400, errors.New("Privasi playlist tidak valid"))
+			return
+		}
+		raw, e := b.Music.Request(r.Context(), "playlist/create", map[string]any{"title": v.Title, "description": v.Description, "privacyStatus": v.Privacy})
+		id, _ := raw["playlistId"].(string)
+		if e != nil || id == "" {
+			if e == nil {
+				e = errors.New("Respons create tidak memiliki playlistId")
+			}
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, map[string]string{"playlistId": id})
+	})
+	mux.HandleFunc("PATCH /api/playlist", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w) {
+			return
+		}
+		var v struct {
+			ID      string `json:"playlistId"`
+			Title   string `json:"title"`
+			Privacy string `json:"privacy"`
+		}
+		if decode(r, &v) != nil || !validPlaylistID(v.ID) || (v.Title == "" && v.Privacy == "") || len(v.Title) > 150 || strings.ContainsAny(v.Title, "<>") || v.Privacy != "" && v.Privacy != "PRIVATE" && v.Privacy != "PUBLIC" && v.Privacy != "UNLISTED" {
+			failure(w, 400, errors.New("Edit playlist tidak valid"))
+			return
+		}
+		actions := []any{}
+		if v.Title != "" {
+			actions = append(actions, map[string]any{"action": "ACTION_SET_PLAYLIST_NAME", "playlistName": v.Title})
+		}
+		if v.Privacy != "" {
+			actions = append(actions, map[string]any{"action": "ACTION_SET_PLAYLIST_PRIVACY", "playlistPrivacy": v.Privacy})
+		}
+		raw, e := b.Music.Request(r.Context(), "browse/edit_playlist", map[string]any{"playlistId": strings.TrimPrefix(v.ID, "VL"), "actions": actions})
+		if e != nil || raw["status"] != "STATUS_SUCCEEDED" {
+			if e == nil {
+				e = errors.New("Playlist edit was not confirmed")
+			}
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE /api/playlist", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w) {
+			return
+		}
+		id := r.URL.Query().Get("id")
+		if !validPlaylistID(id) {
+			failure(w, 400, errors.New("Playlist ID tidak valid"))
+			return
+		}
+		raw, e := b.Music.Request(r.Context(), "playlist/delete", map[string]any{"playlistId": strings.TrimPrefix(id, "VL")})
+		if e != nil || raw["status"] != "STATUS_SUCCEEDED" {
+			if e == nil {
+				e = errors.New("Playlist deletion was not confirmed")
+			}
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/playlist/reorder", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w) {
+			return
+		}
+		var v struct {
+			ID         string `json:"playlistId"`
+			SetVideoID string `json:"setVideoId"`
+			Before     string `json:"beforeSetVideoId"`
+		}
+		if decode(r, &v) != nil || !validPlaylistID(v.ID) || v.SetVideoID == "" || len(v.SetVideoID) > 300 || len(v.Before) > 300 {
+			failure(w, 400, errors.New("Urutan playlist tidak valid"))
+			return
+		}
+		action := map[string]any{"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": v.SetVideoID}
+		if v.Before != "" {
+			action["movedSetVideoIdSuccessor"] = v.Before
+		}
+		raw, e := b.Music.Request(r.Context(), "browse/edit_playlist", map[string]any{"playlistId": strings.TrimPrefix(v.ID, "VL"), "actions": []any{action}})
+		if e != nil || raw["status"] != "STATUS_SUCCEEDED" {
+			if e == nil {
+				e = errors.New("Playlist reorder was not confirmed")
+			}
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/album/library", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w) {
+			return
+		}
+		var v struct {
+			ID    string `json:"playlistId"`
+			Saved bool   `json:"saved"`
+		}
+		if decode(r, &v) != nil || !validPlaylistID(v.ID) {
+			failure(w, 400, errors.New("Album ID tidak valid"))
+			return
+		}
+		endpoint := "like/removelike"
+		if v.Saved {
+			endpoint = "like/like"
+		}
+		raw, e := b.Music.Request(r.Context(), endpoint, map[string]any{"target": map[string]any{"playlistId": strings.TrimPrefix(v.ID, "VL")}})
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		if len(raw) == 0 {
+			failure(w, 502, errors.New("Album library action was not confirmed"))
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+}
+
+func validPlaylistID(id string) bool {
+	id = strings.TrimPrefix(id, "VL")
+	if id == "" || len(id) > 200 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
