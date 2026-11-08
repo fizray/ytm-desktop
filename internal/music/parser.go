@@ -90,6 +90,13 @@ func endpoint(v any) (video, browse, playlist, kind string) {
 func parseItem(v any, responsive bool) model.Item {
 	m := object(v)
 	item := model.Item{Kind: "song"}
+	meta := metadataFromRenderer(m)
+	item.ReleaseDate = meta.ReleaseDate
+	item.Year = meta.Year
+	item.ViewCount = meta.ViewCount
+	item.LikeCount = meta.LikeCount
+	item.CommentCount = meta.CommentCount
+	item.MusicVideoType = meta.MusicVideoType
 	item.Thumbnail = thumbnail(m["thumbnail"])
 	if item.Thumbnail == "" {
 		item.Thumbnail = thumbnail(m["thumbnailRenderer"])

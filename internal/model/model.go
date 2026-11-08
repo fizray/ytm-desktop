@@ -20,20 +20,27 @@ func NormalizeItem(i Item) Item {
 }
 
 type Item struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Artist       string `json:"artist"`
-	Album        string `json:"album,omitempty"`
-	Thumbnail    string `json:"thumbnail,omitempty"`
-	Duration     int    `json:"duration"`
-	Kind         string `json:"kind"`
-	BrowseID     string `json:"browseId,omitempty"`
-	PlaylistID   string `json:"playlistId,omitempty"`
-	SetVideoID   string `json:"setVideoId,omitempty"`
-	Liked        bool   `json:"liked,omitempty"`
-	Recommended  bool   `json:"recommended,omitempty"`
-	ShuffleOrder *int   `json:"shuffleOrder,omitempty"`
-	QueueSource  string `json:"queueSource,omitempty"`
+	ID                 string `json:"id"`
+	Title              string `json:"title"`
+	Artist             string `json:"artist"`
+	Album              string `json:"album,omitempty"`
+	ReleaseDate        string `json:"releaseDate,omitempty"`
+	Year               int    `json:"year,omitempty"`
+	ViewCount          int64  `json:"viewCount,omitempty"`
+	LikeCount          int64  `json:"likeCount,omitempty"`
+	CommentCount       int64  `json:"commentCount,omitempty"`
+	MusicVideoType     string `json:"musicVideoType,omitempty"`
+	AudioCounterpartID string `json:"audioCounterpartId,omitempty"`
+	Thumbnail          string `json:"thumbnail,omitempty"`
+	Duration           int    `json:"duration"`
+	Kind               string `json:"kind"`
+	BrowseID           string `json:"browseId,omitempty"`
+	PlaylistID         string `json:"playlistId,omitempty"`
+	SetVideoID         string `json:"setVideoId,omitempty"`
+	Liked              bool   `json:"liked,omitempty"`
+	Recommended        bool   `json:"recommended,omitempty"`
+	ShuffleOrder       *int   `json:"shuffleOrder,omitempty"`
+	QueueSource        string `json:"queueSource,omitempty"`
 }
 
 type Shelf struct {

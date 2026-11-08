@@ -1,8 +1,10 @@
 package music
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"ytmusic-desktop/internal/model"
 )
 
 func TestSongIdentityDoesNotBecomeArtist(t *testing.T) {
@@ -14,6 +16,25 @@ func TestSongIdentityDoesNotBecomeArtist(t *testing.T) {
 	p := ParsePage(data, "Search", false)
 	if len(p.Items) != 1 || p.Items[0].Kind != "song" || p.Items[0].ID != "abcdefghijk" || p.Items[0].Duration != 222 {
 		t.Fatalf("parse %+v", p)
+	}
+}
+
+func TestAvailableTrackMetadataAndAudioCounterpartMatch(t *testing.T) {
+	raw := map[string]any{"musicVideoType": "MUSIC_VIDEO_TYPE_OMV", "yearText": map[string]any{"simpleText": "Released 2021"}, "viewCountText": map[string]any{"simpleText": "1.2M views"}, "likeCount": int64(5500), "commentCountText": map[string]any{"simpleText": "2,345 comments"}, "navigationEndpoint": map[string]any{"watchEndpoint": map[string]any{"videoId": "videovid123"}}, "title": map[string]any{"simpleText": "Let Down"}, "subtitle": map[string]any{"simpleText": "Radiohead"}}
+	item := parseItem(raw, false)
+	if item.MusicVideoType != "MUSIC_VIDEO_TYPE_OMV" || item.Year != 2021 || item.ViewCount != 1200000 || item.LikeCount != 5500 || item.CommentCount != 2345 {
+		t.Fatalf("metadata wasn't parsed: %+v", item)
+	}
+	original := model.Item{ID: "videovid123", Title: "Let Down", Artist: "Radiohead", Duration: 300, MusicVideoType: "MUSIC_VIDEO_TYPE_OMV", Kind: "song"}
+	candidate, ok := FindAudioCounterpart(original, []model.Item{{ID: "audioid12345", Title: "Let Down", Artist: "Radiohead", Duration: 301, Kind: "song", MusicVideoType: "MUSIC_VIDEO_TYPE_ATV"}})
+	if !ok || candidate.ID != "audioid12345" || candidate.AudioCounterpartID != "audioid12345" {
+		t.Fatalf("audio counterpart match failed: %+v", candidate)
+	}
+	fallback, found, e := SearchAudioCounterpart(context.Background(), original, func(context.Context, string) ([]model.Item, error) {
+		return []model.Item{{ID: "videovid123", Title: "Let Down", Artist: "Radiohead", Duration: 300, Kind: "song"}}, nil
+	})
+	if e != nil || found || fallback.ID != original.ID {
+		t.Fatalf("wrong recording was selected: %+v %v", fallback, e)
 	}
 }
 func TestRangeBoundaries(t *testing.T) {

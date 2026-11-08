@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"ytmusic-desktop/internal/artwork"
 	"ytmusic-desktop/internal/auth"
 	"ytmusic-desktop/internal/integrations"
 	"ytmusic-desktop/internal/lyrics"
@@ -43,6 +44,10 @@ type Backend struct {
 	searchHistory []string
 	Lyrics        *lyrics.Service
 	Translator    *lyrics.Translator
+	Artwork       *artwork.Service
+	AppleMusic    *artwork.AppleMusic
+	Genres        *artwork.MusicBrainz
+	Signature     *artwork.SignatureClient
 	mu            sync.Mutex
 	play          *playSession
 	authMu        sync.Mutex
@@ -117,6 +122,9 @@ func New(dir string) (*Backend, error) {
 	if features.ImageCacheBytes == 0 {
 		features.ImageCacheBytes = 128 << 20
 	}
+	if features.AppleMusicStorefront == "" {
+		features.AppleMusicStorefront = "us"
+	}
 	if e := features.Validate(); e != nil {
 		return nil, e
 	}
@@ -136,7 +144,10 @@ func New(dir string) (*Backend, error) {
 	}
 	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) { return ytmLyricsFetch(ctx, c, t) }}}, lyrics.Config{Priority: features.LyricsProviders, Disabled: features.LyricsDisabled, PreferWords: features.LyricsPreferWords, Offset: time.Duration(features.LyricsOffsetSeconds) * time.Second})
 	translator := lyrics.NewTranslator(s)
-	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator}, nil
+	apple := artwork.NewAppleMusic(s)
+	apple.SetStorefront(features.AppleMusicStorefront)
+	art := artwork.New([]artwork.Provider{apple, artwork.ITunes{}}, artwork.Config{Priority: features.ArtworkProviders, Disabled: features.ArtworkDisabled, Metered: features.ArtworkMetered, DisableOnMetered: features.ArtworkDisableOnMetered})
+	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator, Artwork: art, AppleMusic: apple, Genres: artwork.NewMusicBrainz(), Signature: &artwork.SignatureClient{}}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -202,6 +213,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	b.registerCatalog(mux)
 	b.registerIntegrationRoutes(mux)
 	b.registerLyricsRoutes(mux)
+	b.registerArtworkRoutes(mux)
 	mux.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
 		title := r.URL.Query().Get("title")
@@ -265,6 +277,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		b.Features = v
 		b.mu.Unlock()
 		b.configureLyrics(v)
+		b.configureArtwork(v)
 		jsonOut(w, v)
 	})
 	mux.HandleFunc("GET /api/cache", func(w http.ResponseWriter, r *http.Request) {
@@ -798,6 +811,27 @@ func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json
 	if _, ok := raw["lyricsRomanizationLanguage"]; !ok {
 		v.LyricsRomanizationLanguage = previous.LyricsRomanizationLanguage
 	}
+	if _, ok := raw["artworkProviders"]; !ok {
+		v.ArtworkProviders = previous.ArtworkProviders
+	}
+	if _, ok := raw["artworkDisabled"]; !ok {
+		v.ArtworkDisabled = previous.ArtworkDisabled
+	}
+	if _, ok := raw["artworkDisableOnMetered"]; !ok {
+		v.ArtworkDisableOnMetered = previous.ArtworkDisableOnMetered
+	}
+	if _, ok := raw["artworkMetered"]; !ok {
+		v.ArtworkMetered = previous.ArtworkMetered
+	}
+	if _, ok := raw["appleMusicStorefront"]; !ok {
+		v.AppleMusicStorefront = previous.AppleMusicStorefront
+	}
+	if _, ok := raw["signatureBaseUrl"]; !ok {
+		v.SignatureBaseURL = previous.SignatureBaseURL
+	}
+	if _, ok := raw["genreEnabled"]; !ok {
+		v.GenreEnabled = previous.GenreEnabled
+	}
 }
 func validVideo(id string) bool { return regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`).MatchString(id) }
 func (b *Backend) completeGoogle(w http.ResponseWriter, r *http.Request) {
@@ -859,6 +893,12 @@ func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t = model.NormalizeItem(t)
+	features := b.featureSnapshot()
+	if features.MusicOnly && music.IsMusicVideo(t.MusicVideoType) {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		t = resolveAudioCounterpart(ctx, b.Music, t)
+		cancel()
+	}
 	var raw [16]byte
 	if _, e := rand.Read(raw[:]); e != nil {
 		failure(w, 500, e)
@@ -881,6 +921,21 @@ func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
 	}
 	b.updateDiscord(context.Background(), f, &playSession{Track: t, Position: 0, Playing: true})
 	jsonOut(w, map[string]string{"id": id})
+}
+
+func resolveAudioCounterpart(ctx context.Context, c *music.Client, original model.Item) model.Item {
+	candidate, found, err := music.SearchAudioCounterpart(ctx, original, func(ctx context.Context, query string) ([]model.Item, error) {
+		raw, e := c.Request(ctx, "search", map[string]any{"query": query, "params": music.SearchParams("song")})
+		if e != nil {
+			return nil, e
+		}
+		page := music.ParsePage(raw, "audio matches", false)
+		return page.Items, nil
+	})
+	if err != nil || !found {
+		return original
+	}
+	return candidate
 }
 func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
 	var v struct {

@@ -8,12 +8,12 @@ import (
 )
 
 func TestImageCacheHostAllowlistAndDiskReuse(t *testing.T) {
-	for _, host := range []string{"i.ytimg.com", "lh3.googleusercontent.com", "yt3.ggpht.com"} {
+	for _, host := range []string{"i.ytimg.com", "lh3.googleusercontent.com", "yt3.ggpht.com", "is1-ssl.mzstatic.com"} {
 		if !imageHostAllowed(host) {
 			t.Fatalf("denied %s", host)
 		}
 	}
-	for _, host := range []string{"evilgoogleusercontent.com", "googleusercontent.com.evil.test", "localhost"} {
+	for _, host := range []string{"evilgoogleusercontent.com", "googleusercontent.com.evil.test", "is1-mzstatic.com.evil.test", "localhost"} {
 		if imageHostAllowed(host) {
 			t.Fatalf("allowed %s", host)
 		}
@@ -41,5 +41,9 @@ func TestImageRedirectRechecksAllowlist(t *testing.T) {
 	good, _ := url.Parse("https://i.ytimg.com/img")
 	if e := check(&http.Request{URL: good}, []*http.Request{{}}); e != nil {
 		t.Fatalf("allowed image redirect rejected: %v", e)
+	}
+	apple, _ := url.Parse("https://is1-ssl.mzstatic.com/image/thumb/a.jpg")
+	if e := check(&http.Request{URL: apple}, []*http.Request{{}}); e != nil {
+		t.Fatalf("Apple artwork redirect rejected: %v", e)
 	}
 }

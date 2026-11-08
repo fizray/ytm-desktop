@@ -34,10 +34,17 @@ type Features struct {
 	LyricsTranslationTarget    string          `json:"lyricsTranslationTarget"`
 	LyricsRomanizationURL      string          `json:"lyricsRomanizationUrl"`
 	LyricsRomanizationLanguage string          `json:"lyricsRomanizationLanguage"`
+	ArtworkProviders           []string        `json:"artworkProviders"`
+	ArtworkDisabled            map[string]bool `json:"artworkDisabled"`
+	ArtworkDisableOnMetered    bool            `json:"artworkDisableOnMetered"`
+	ArtworkMetered             bool            `json:"artworkMetered"`
+	AppleMusicStorefront       string          `json:"appleMusicStorefront"`
+	SignatureBaseURL           string          `json:"signatureBaseUrl"`
+	GenreEnabled               bool            `json:"genreEnabled"`
 }
 
 func DefaultFeatures() Features {
-	return Features{Version: 1, HiddenShelves: []string{}, Theme: "system", Font: "system", PlayerMode: "full", Language: "id", AudioCacheBytes: 512 << 20, ImageCacheBytes: 128 << 20, ScrobbleMinTrackSeconds: 30, DiscordActivity: "track", LyricsProviders: []string{"lrclib", "youtube-music"}, LyricsDisabled: map[string]bool{}}
+	return Features{Version: 1, HiddenShelves: []string{}, Theme: "system", Font: "system", PlayerMode: "full", Language: "id", AudioCacheBytes: 512 << 20, ImageCacheBytes: 128 << 20, ScrobbleMinTrackSeconds: 30, DiscordActivity: "track", LyricsProviders: []string{"lrclib", "youtube-music"}, LyricsDisabled: map[string]bool{}, ArtworkProviders: []string{"apple-music", "itunes", "spotify", "tidal", "community"}, ArtworkDisabled: map[string]bool{}, AppleMusicStorefront: "us"}
 }
 func (f Features) Validate() error {
 	if f.Version != 1 || len(f.HiddenShelves) > 100 || f.Theme != "system" && f.Theme != "light" && f.Theme != "dark" || f.Font != "system" && f.Font != "sans" && f.Font != "serif" || f.PlayerMode != "full" && f.PlayerMode != "compact" || len(f.Language) > 16 || f.CrossfadeSeconds < 0 || f.CrossfadeSeconds > 12 || f.AudioCacheBytes < 1<<20 || f.AudioCacheBytes > 20<<30 || f.ImageCacheBytes < 1<<20 || f.ImageCacheBytes > 4<<30 || f.ScrobbleMinTrackSeconds < 0 || f.ScrobbleMinTrackSeconds > 3600 || f.ScrobbleMinListenedSeconds < 0 || f.ScrobbleMinListenedSeconds > 3600 || f.ScrobbleMinPercent < 0 || f.ScrobbleMinPercent > 100 || len(f.DiscordClientID) > 32 || f.DiscordActivity != "track" && f.DiscordActivity != "artist" && f.DiscordActivity != "app" {
@@ -71,6 +78,27 @@ func (f Features) Validate() error {
 		if id != "lrclib" && id != "youtube-music" {
 			return errors.New("invalid disabled lyrics provider")
 		}
+	}
+	if len(f.ArtworkProviders) > 8 || len(f.ArtworkDisabled) > 8 || len(f.AppleMusicStorefront) > 3 || len(f.SignatureBaseURL) > 500 {
+		return errors.New("invalid artwork preferences")
+	}
+	aSeen := map[string]bool{}
+	for _, id := range f.ArtworkProviders {
+		if id != "apple-music" && id != "itunes" && id != "spotify" && id != "tidal" && id != "community" {
+			return errors.New("invalid artwork provider")
+		}
+		if aSeen[id] {
+			return errors.New("duplicate artwork provider")
+		}
+		aSeen[id] = true
+	}
+	for id := range f.ArtworkDisabled {
+		if !aSeen[id] && id != "apple-music" && id != "itunes" && id != "spotify" && id != "tidal" && id != "community" {
+			return errors.New("invalid disabled artwork provider")
+		}
+	}
+	if f.SignatureBaseURL != "" && safeSignatureURL(f.SignatureBaseURL) != nil {
+		return errors.New("signature URL must use HTTPS or localhost")
 	}
 	for _, s := range f.HiddenShelves {
 		if len(s) == 0 || len(s) > 120 {

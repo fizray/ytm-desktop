@@ -50,7 +50,7 @@ func cacheImage(ctx context.Context, cache *music.DiskCache, client *http.Client
 }
 func imageHostAllowed(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, suffix := range []string{"ytimg.com", "googleusercontent.com", "ggpht.com"} {
+	for _, suffix := range []string{"ytimg.com", "googleusercontent.com", "ggpht.com", "mzstatic.com"} {
 		if host == suffix || strings.HasSuffix(host, "."+suffix) {
 			return true
 		}
