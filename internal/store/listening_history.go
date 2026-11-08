@@ -73,18 +73,26 @@ func (s *ListeningHistoryStore) Record(e ListeningEvent) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.data
+	next := s.data
+	next.Events = append([]ListeningEvent(nil), s.data.Events...)
 	updated := false
-	for i := range s.data.Events {
-		if s.data.Events[i].SessionID == e.SessionID {
-			s.data.Events[i] = e
+	for i := range next.Events {
+		if next.Events[i].SessionID == e.SessionID {
+			next.Events[i] = e
 			updated = true
 			break
 		}
 	}
 	if !updated {
-		s.data.Events = append(s.data.Events, e)
+		next.Events = append(next.Events, e)
 	}
-	return s.saveLocked()
+	s.data = next
+	if err := s.saveLocked(); err != nil {
+		s.data = previous
+		return err
+	}
+	return nil
 }
 
 func (s *ListeningHistoryStore) Snapshot() ListeningHistory {

@@ -48,6 +48,60 @@ func (s *Store) Write(name string, value any) error {
 	return s.atomicWrite(name, b)
 }
 
+func (s *Store) WriteBatch(values map[string]any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := make(map[string][]byte, len(values))
+	missing := map[string]bool{}
+	for name := range values {
+		if filepath.Base(name) != name || name == "." || name == ".." {
+			return errors.New("invalid store filename")
+		}
+		b, err := os.ReadFile(filepath.Join(s.Dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			missing[name] = true
+		} else if err != nil {
+			return err
+		} else {
+			old[name] = b
+		}
+	}
+	written := []string{}
+	rollback := func() error {
+		var first error
+		for i := len(written) - 1; i >= 0; i-- {
+			name := written[i]
+			var err error
+			if missing[name] {
+				err = os.Remove(filepath.Join(s.Dir, name))
+				if errors.Is(err, os.ErrNotExist) {
+					err = nil
+				}
+			} else {
+				err = s.atomicWrite(name, old[name])
+			}
+			if err != nil && first == nil {
+				first = err
+			}
+		}
+		return first
+	}
+	for name, value := range values {
+		b, err := json.MarshalIndent(value, "", "  ")
+		if err == nil {
+			err = s.atomicWrite(name, b)
+		}
+		if err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+			return err
+		}
+		written = append(written, name)
+	}
+	return nil
+}
+
 func (s *Store) atomicWrite(name string, b []byte) error {
 	f, err := os.CreateTemp(s.Dir, ".write-*")
 	if err != nil {

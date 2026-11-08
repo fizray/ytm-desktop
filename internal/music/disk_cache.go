@@ -3,6 +3,7 @@ package music
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +20,17 @@ type DiskCache struct {
 	root     string
 	maxBytes int64
 	pinned   map[string]int
+	items    map[string]CachedRendition
+}
+
+type CachedRendition struct {
+	ID       string `json:"id"`
+	Itag     int    `json:"itag"`
+	Title    string `json:"title"`
+	Artist   string `json:"artist"`
+	Bytes    int64  `json:"bytes"`
+	Length   int64  `json:"length"`
+	Complete bool   `json:"complete"`
 }
 
 func NewDiskCache(root string, maxBytes int64) (*DiskCache, error) {
@@ -28,7 +40,18 @@ func NewDiskCache(root string, maxBytes int64) (*DiskCache, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	return &DiskCache{root: root, maxBytes: maxBytes, pinned: map[string]int{}}, nil
+	c := &DiskCache{root: root, maxBytes: maxBytes, pinned: map[string]int{}, items: map[string]CachedRendition{}}
+	if b, err := os.ReadFile(filepath.Join(root, "index.json")); err == nil {
+		if err := json.Unmarshal(b, &c.items); err != nil {
+			return nil, err
+		}
+		if c.items == nil {
+			c.items = map[string]CachedRendition{}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	return c, nil
 }
 
 func (c *DiskCache) Pin(key string) func() {
@@ -85,6 +108,27 @@ func (c *DiskCache) GetAny(key string, offset int64, size int) ([]byte, bool) {
 }
 
 func (c *DiskCache) Put(key string, offset int64, data []byte) error {
+	return c.put(key, offset, data, nil)
+}
+
+func (c *DiskCache) PutRendition(key string, offset int64, data []byte, item CachedRendition, total int64) error {
+	item.Bytes = 0
+	item.Length = total
+	item.Complete = false
+	if err := c.put(key, offset, data, &item); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cacheID := cacheHash(key)
+	c.items[cacheID] = item
+	if err := c.saveIndexLocked(); err != nil {
+		return err
+	}
+	return c.evictLocked()
+}
+
+func (c *DiskCache) put(key string, offset int64, data []byte, item *CachedRendition) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.chunkPath(key, offset)
@@ -103,7 +147,97 @@ func (c *DiskCache) Put(key string, offset int64, data []byte) error {
 		_ = os.Remove(p)
 		return err
 	}
+	if item != nil {
+		c.items[cacheHash(key)] = *item
+		return c.saveIndexLocked()
+	}
 	return nil
+}
+
+func (c *DiskCache) Items() ([]CachedRendition, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]CachedRendition, 0, len(c.items))
+	for hash, item := range c.items {
+		files, err := os.ReadDir(filepath.Join(c.root, hash))
+		if os.IsNotExist(err) {
+			delete(c.items, hash)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var bytes int64
+		complete := item.ID != "" && item.Length > 0
+		offsets := map[int64]int64{}
+		for _, f := range files {
+			if f.IsDir() || filepath.Ext(f.Name()) != ".chunk" {
+				continue
+			}
+			offset, e := strconv.ParseInt(strings.TrimSuffix(f.Name(), ".chunk"), 10, 64)
+			if e != nil {
+				continue
+			}
+			info, e := f.Info()
+			if e != nil {
+				return nil, e
+			}
+			offsets[offset] = info.Size()
+			bytes += info.Size()
+		}
+		item.Bytes = bytes
+		if bytes == 0 {
+			delete(c.items, hash)
+			continue
+		}
+		item.Complete = complete
+		if item.Complete {
+			for offset := int64(0); offset < item.Length; offset += cacheChunkSize {
+				expected := min64(cacheChunkSize, item.Length-offset)
+				if offsets[offset] != expected {
+					item.Complete = false
+					break
+				}
+			}
+			if bytes != item.Length {
+				item.Complete = false
+			}
+		}
+		c.items[hash] = item
+		out = append(out, item)
+	}
+	if err := c.saveIndexLocked(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Artist != out[j].Artist {
+			return out[i].Artist < out[j].Artist
+		}
+		return out[i].Title < out[j].Title
+	})
+	return out, nil
+}
+
+func (c *DiskCache) saveIndexLocked() error {
+	b, err := json.Marshal(c.items)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(c.root, "index.json.tmp")
+	if err = os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, filepath.Join(c.root, "index.json")); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (c *DiskCache) Clear() error {
@@ -112,6 +246,8 @@ func (c *DiskCache) Clear() error {
 	if err := os.RemoveAll(c.root); err != nil {
 		return err
 	}
+	c.items = map[string]CachedRendition{}
+	c.pinned = map[string]int{}
 	return os.MkdirAll(c.root, 0700)
 }
 
@@ -143,14 +279,15 @@ func (c *DiskCache) evictLocked() error {
 		if e != nil {
 			return e
 		}
-		if i.Mode().IsRegular() && strings.HasSuffix(p, ".chunk") {
-			key := filepath.Base(filepath.Dir(p))
-			if c.pinned[key] > 0 {
-				used += i.Size()
-				return nil
-			}
-			files = append(files, entry{p, i.Size(), i.ModTime()})
+		if i.Mode().IsRegular() {
 			used += i.Size()
+			if strings.HasSuffix(p, ".chunk") {
+				key := filepath.Base(filepath.Dir(p))
+				if c.pinned[key] > 0 {
+					return nil
+				}
+				files = append(files, entry{p, i.Size(), i.ModTime()})
+			}
 		}
 		return nil
 	})
@@ -166,6 +303,18 @@ func (c *DiskCache) evictLocked() error {
 			return err
 		}
 		used -= f.size
+	}
+	if used > c.maxBytes {
+		return os.ErrInvalid
+	}
+	for hash := range c.items {
+		files, _ := filepath.Glob(filepath.Join(c.root, hash, "*.chunk"))
+		if len(files) == 0 {
+			delete(c.items, hash)
+		}
+	}
+	if err := c.saveIndexLocked(); err != nil {
+		return err
 	}
 	return nil
 }

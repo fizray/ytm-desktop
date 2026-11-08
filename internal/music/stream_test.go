@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,58 @@ func TestRelayPreservesSignedURLAcrossChunkBoundary(t *testing.T) {
 	}
 	if len(offsets) != 3 || offsets[1] != (1<<20) {
 		t.Fatalf("missing later ranges: %v", offsets)
+	}
+}
+
+func TestDiskCacheReusesRenditionAcrossSignedURLRefreshAndListsCompleteness(t *testing.T) {
+	cache, err := NewDiskCache(filepath.Join(t.TempDir(), "audio"), 4<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewResolver(New())
+	r.SetDiskCache(cache)
+	data := bytes.Repeat([]byte{0x37}, int(cacheChunkSize)+29)
+	upstream := 0
+	r.HTTP = &http.Client{Transport: historyTransport(func(req *http.Request) (*http.Response, error) {
+		upstream++
+		start, end, e := parseRange(req.Header.Get("Range"), int64(len(data)))
+		if e != nil {
+			return nil, e
+		}
+		return &http.Response{StatusCode: 206, Header: http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", start, end, len(data))}}, Body: io.NopCloser(bytes.NewReader(data[start : end+1]))}, nil
+	})}
+	first := Stream{Mime: "audio/webm", remote: "https://r1.googlevideo.com/audio?expire=1&sig=first", cacheID: "video-id|251", itag: 251, cacheTitle: "Song", cacheArtist: "Artist", length: int64(len(data)), expires: time.Now().Add(time.Minute)}
+	r.streams["first"] = first
+	w := httptest.NewRecorder()
+	r.ServeAudio(w, httptest.NewRequest("GET", "/api/audio/first", nil))
+	if w.Body.Len() != len(data) {
+		t.Fatalf("initial relay truncated: %d", w.Body.Len())
+	}
+	initialRequests := upstream
+	second := first
+	second.remote = "https://r2.googlevideo.com/audio?expire=2&sig=refreshed"
+	r.streams["second"] = second
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/audio/second", nil)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-", cacheChunkSize))
+	r.ServeAudio(w, req)
+	if w.Code != 206 || !bytes.Equal(w.Body.Bytes(), data[cacheChunkSize:]) || upstream != initialRequests {
+		t.Fatalf("refreshed range missed cache: status=%d bytes=%d upstream %d→%d", w.Code, w.Body.Len(), initialRequests, upstream)
+	}
+	items, e := cache.Items()
+	if e != nil || len(items) != 1 || !items[0].Complete || items[0].Bytes != int64(len(data)) || items[0].ID != "video-id" || items[0].Title != "Song" || items[0].Artist != "Artist" {
+		t.Fatalf("cached rendition metadata: %+v %v", items, e)
+	}
+	truncated := Stream{Mime: "audio/webm", remote: "https://r.googlevideo.com/truncated", cacheID: "partial|251", itag: 251, cacheTitle: "Partial", cacheArtist: "Artist", length: 500}
+	r.HTTP = &http.Client{Transport: historyTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 206, Header: http.Header{"Content-Range": {"bytes 0-499/500"}}, Body: io.NopCloser(bytes.NewReader(make([]byte, 80)))}, nil
+	})}
+	if _, e = r.readChunk(context.Background(), truncated, 0, 499); e == nil {
+		t.Fatal("truncated range accepted")
+	}
+	items, e = cache.Items()
+	if e != nil || len(items) != 1 {
+		t.Fatalf("truncated body entered rendition index: %+v %v", items, e)
 	}
 }
 

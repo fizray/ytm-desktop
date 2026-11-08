@@ -49,6 +49,8 @@ type Backend struct {
 	Genres        *artwork.MusicBrainz
 	Signature     *artwork.SignatureClient
 	mu            sync.Mutex
+	backupMu      sync.Mutex
+	historyMu     sync.RWMutex
 	play          *playSession
 	authMu        sync.Mutex
 	Quit          func()
@@ -293,25 +295,53 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		jsonOut(w, map[string]any{"audio": map[string]int64{"usedBytes": used, "maxBytes": max}, "images": map[string]int64{"usedBytes": imageUsed, "maxBytes": imageMax}})
 	})
-	mux.HandleFunc("DELETE /api/cache", func(w http.ResponseWriter, r *http.Request) {
-		if e := b.Resolver.ClearDiskCache(); e != nil {
+	mux.HandleFunc("GET /api/cache/items", func(w http.ResponseWriter, r *http.Request) {
+		items, e := b.Resolver.DiskCacheItems()
+		if e != nil {
 			failure(w, 500, e)
 			return
 		}
-		if e := b.ImageCache.Clear(); e != nil {
-			failure(w, 500, e)
-			return
-		}
-		jsonOut(w, map[string]bool{"ok": true})
+		jsonOut(w, map[string]any{"items": items})
 	})
-	mux.HandleFunc("GET /api/listening", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, b.LocalHistory.Snapshot()) })
+	mux.HandleFunc("DELETE /api/cache", func(w http.ResponseWriter, r *http.Request) {
+		namespace := r.URL.Query().Get("namespace")
+		if namespace == "" {
+			namespace = "all"
+		}
+		if namespace != "all" && namespace != "audio" && namespace != "images" {
+			failure(w, 400, errors.New("cache namespace invalid"))
+			return
+		}
+		if namespace == "all" || namespace == "audio" {
+			if e := b.Resolver.ClearDiskCache(); e != nil {
+				failure(w, 500, e)
+				return
+			}
+		}
+		if namespace == "all" || namespace == "images" {
+			if e := b.ImageCache.Clear(); e != nil {
+				failure(w, 500, e)
+				return
+			}
+		}
+		jsonOut(w, map[string]any{"ok": true, "namespace": namespace})
+	})
+	mux.HandleFunc("GET /api/listening", func(w http.ResponseWriter, r *http.Request) {
+		b.historyMu.RLock()
+		defer b.historyMu.RUnlock()
+		jsonOut(w, b.LocalHistory.Snapshot())
+	})
 	mux.HandleFunc("GET /api/backup", func(w http.ResponseWriter, r *http.Request) {
+		b.backupMu.Lock()
+		defer b.backupMu.Unlock()
 		state, e := b.Store.State()
 		if e != nil {
 			failure(w, 500, e)
 			return
 		}
+		b.historyMu.RLock()
 		history, e := b.LocalHistory.Export()
+		b.historyMu.RUnlock()
 		if e != nil {
 			failure(w, 500, e)
 			return
@@ -347,52 +377,44 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 400, e)
 			return
 		}
+		b.backupMu.Lock()
+		defer b.backupMu.Unlock()
 		oldState, e := b.Store.State()
 		if e != nil {
 			failure(w, 500, e)
 			return
 		}
-		oldHistory, e := b.LocalHistory.Export()
+		b.historyMu.Lock()
+		defer b.historyMu.Unlock()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		oldFeatures := b.Features
+		if e = b.Resolver.SetAudioCacheLimit(v.Features.AudioCacheBytes); e == nil {
+			e = b.ImageCache.SetLimit(v.Features.ImageCacheBytes)
+		}
 		if e != nil {
+			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
+			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
 			failure(w, 500, e)
 			return
 		}
-		b.mu.Lock()
-		oldFeatures := b.Features
-		b.mu.Unlock()
-		rollback := func() {
-			_ = b.Store.Write("state.json", oldState)
-			_ = b.LocalHistory.Import(oldHistory)
-			_ = b.Store.Write("features.json", oldFeatures)
+		if e = b.Store.WriteBatch(map[string]any{"state.json": v.State, "features.json": v.Features}); e != nil {
 			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
 			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
-			b.mu.Lock()
-			b.Features = oldFeatures
-			b.mu.Unlock()
-		}
-		if e = b.Store.Write("state.json", v.State); e != nil {
 			failure(w, 500, e)
 			return
 		}
 		if e = b.LocalHistory.Import(v.ListeningHistory); e != nil {
-			rollback()
+			rollbackErr := b.Store.WriteBatch(map[string]any{"state.json": oldState, "features.json": oldFeatures})
+			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
+			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
+			if rollbackErr != nil {
+				e = errors.Join(e, rollbackErr)
+			}
 			failure(w, 500, e)
 			return
 		}
-		if e = b.Resolver.SetAudioCacheLimit(v.Features.AudioCacheBytes); e == nil {
-			e = b.ImageCache.SetLimit(v.Features.ImageCacheBytes)
-		}
-		if e == nil {
-			e = b.Store.Write("features.json", v.Features)
-		}
-		if e != nil {
-			rollback()
-			failure(w, 500, e)
-			return
-		}
-		b.mu.Lock()
 		b.Features = v.Features
-		b.mu.Unlock()
 		jsonOut(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST /api/native-media", func(w http.ResponseWriter, r *http.Request) {
@@ -988,10 +1010,13 @@ func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 	b.History.Tick(v.ID, v.Position, delta, v.Playing)
 	if delta > 0 {
+		b.historyMu.RLock()
 		if e := b.LocalHistory.Record(store.ListeningEvent{SessionID: p.ID, TrackID: p.Track.ID, Title: p.Track.Title, Artist: p.Track.Artist, Album: p.Track.Album, StartedAt: time.Unix(p.Timestamp, 0).UTC(), DurationSeconds: int64(p.Listened)}); e != nil {
+			b.historyMu.RUnlock()
 			failure(w, 500, e)
 			return
 		}
+		b.historyMu.RUnlock()
 	}
 	jsonOut(w, map[string]bool{"ok": true})
 }

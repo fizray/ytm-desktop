@@ -18,17 +18,20 @@ import (
 )
 
 type Stream struct {
-	URL        string  `json:"url"`
-	Mime       string  `json:"mime"`
-	Bitrate    int     `json:"bitrate"`
-	SampleRate string  `json:"sampleRate"`
-	Channels   int     `json:"channels"`
-	Duration   float64 `json:"duration"`
-	remote     string
-	cacheID    string
-	userAgent  string
-	length     int64
-	expires    time.Time
+	URL         string  `json:"url"`
+	Mime        string  `json:"mime"`
+	Bitrate     int     `json:"bitrate"`
+	SampleRate  string  `json:"sampleRate"`
+	Channels    int     `json:"channels"`
+	Duration    float64 `json:"duration"`
+	remote      string
+	cacheID     string
+	cacheTitle  string
+	cacheArtist string
+	itag        int
+	userAgent   string
+	length      int64
+	expires     time.Time
 }
 type Resolver struct {
 	mu        sync.Mutex
@@ -50,6 +53,15 @@ func (r *Resolver) DiskCacheUsage() (int64, int64, error) {
 		return 0, 0, nil
 	}
 	return c.Usage()
+}
+func (r *Resolver) DiskCacheItems() ([]CachedRendition, error) {
+	r.mu.Lock()
+	c := r.diskCache
+	r.mu.Unlock()
+	if c == nil {
+		return []CachedRendition{}, nil
+	}
+	return c.Items()
 }
 func (r *Resolver) ClearDiskCache() error {
 	r.mu.Lock()
@@ -138,7 +150,7 @@ func (r *Resolver) Resolve(ctx context.Context, id, quality string) (Stream, err
 		r.mu.Lock()
 		base := r.audioBase
 		r.mu.Unlock()
-		s := Stream{URL: base + "/api/audio/" + token, Mime: f.MimeType, Bitrate: f.Bitrate, SampleRate: f.AudioSampleRate, Channels: f.AudioChannels, Duration: v.Duration.Seconds(), remote: remote, cacheID: id + "|" + strconv.Itoa(f.ItagNo), userAgent: mediaUserAgent, length: f.ContentLength, expires: time.Now().Add(45 * time.Minute)}
+		s := Stream{URL: base + "/api/audio/" + token, Mime: f.MimeType, Bitrate: f.Bitrate, SampleRate: f.AudioSampleRate, Channels: f.AudioChannels, Duration: v.Duration.Seconds(), remote: remote, cacheID: id + "|" + strconv.Itoa(f.ItagNo), cacheTitle: v.Title, cacheArtist: v.Author, itag: f.ItagNo, userAgent: mediaUserAgent, length: f.ContentLength, expires: time.Now().Add(45 * time.Minute)}
 		r.cacheStream(token, s)
 		return s, nil
 	}
@@ -185,10 +197,7 @@ func (r *Resolver) ServeAudio(w http.ResponseWriter, req *http.Request) {
 	cache := r.diskCache
 	r.mu.Unlock()
 	if cache != nil && req.Method != "HEAD" {
-		key := s.cacheID + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
-		if s.cacheID == "" {
-			key = s.remote + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
-		}
+		key := streamCacheKey(s)
 		release := cache.Pin(key)
 		defer release()
 	}
@@ -256,10 +265,7 @@ func (r *Resolver) readChunk(ctx context.Context, s Stream, start, end int64) ([
 	r.mu.Lock()
 	cache := r.diskCache
 	r.mu.Unlock()
-	cacheKey := s.cacheID + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
-	if s.cacheID == "" {
-		cacheKey = s.remote + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
-	}
+	cacheKey := streamCacheKey(s)
 	if cache != nil {
 		if data, ok := cache.Get(cacheKey, start, int(end-start+1)); ok {
 			return data, nil
@@ -291,7 +297,12 @@ func (r *Resolver) readChunk(ctx context.Context, s Stream, start, end int64) ([
 			res.Body.Close()
 			if err == nil && int64(len(data)) == expected {
 				if cache != nil && start%cacheChunkSize == 0 && int64(len(data)) <= cacheChunkSize {
-					_ = cache.Put(cacheKey, start, data)
+					item := CachedRendition{ID: strings.SplitN(s.cacheID, "|", 2)[0], Itag: s.itag, Title: s.cacheTitle, Artist: s.cacheArtist}
+					if s.cacheTitle != "" || s.cacheArtist != "" {
+						_ = cache.PutRendition(cacheKey, start, data, item, s.length)
+					} else {
+						_ = cache.Put(cacheKey, start, data)
+					}
 				}
 				return data, nil
 			}
@@ -301,6 +312,14 @@ func (r *Resolver) readChunk(ctx context.Context, s Stream, start, end int64) ([
 		}
 	}
 	return nil, errors.New("Potongan audio tidak lengkap")
+}
+
+func streamCacheKey(s Stream) string {
+	identity := s.cacheID
+	if identity == "" {
+		identity = s.remote
+	}
+	return identity + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
 }
 func parseRange(value string, length int64) (int64, int64, error) {
 	if !strings.HasPrefix(value, "bytes=") || strings.Contains(value, ",") || length <= 0 {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -41,5 +42,24 @@ func TestListeningHistorySessionUpsertAndValidatedRestore(t *testing.T) {
 	}
 	if len(reopened.Snapshot().Events) != len(before.Events) {
 		t.Fatal("invalid import changed data")
+	}
+}
+
+func TestListeningHistoryRecordLeavesMemoryUnchangedWhenPersistenceFails(t *testing.T) {
+	root := t.TempDir()
+	block := filepath.Join(root, "parent-file")
+	if err := os.WriteFile(block, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenListeningHistory(filepath.Join(block, "history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := ListeningEvent{SessionID: "session", TrackID: "track", Title: "Song", Artist: "Artist", StartedAt: time.Now().UTC(), DurationSeconds: 9}
+	if err = s.Record(e); err == nil {
+		t.Fatal("expected persistence error")
+	}
+	if got := s.Snapshot(); len(got.Events) != 0 {
+		t.Fatalf("failed write changed memory: %+v", got.Events)
 	}
 }
