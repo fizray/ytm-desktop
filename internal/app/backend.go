@@ -1,0 +1,595 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"ytmusic-desktop/internal/auth"
+	"ytmusic-desktop/internal/model"
+	"ytmusic-desktop/internal/music"
+	"ytmusic-desktop/internal/scrobble"
+	"ytmusic-desktop/internal/store"
+	"ytmusic-desktop/internal/winmedia"
+)
+
+type Backend struct {
+	Store       *store.Store
+	Music       *music.Client
+	Resolver    *music.Resolver
+	Browser     *auth.Browser
+	LastFM      *scrobble.Manager
+	History     *music.History
+	mu          sync.Mutex
+	play        *playSession
+	authMu      sync.Mutex
+	Quit        func()
+	NativeMedia *winmedia.Bridge
+}
+type playSession struct {
+	ID        string
+	Track     model.Item
+	Timestamp int64
+	Last      time.Time
+	Position  float64
+	Playing   bool
+	Listened  float64
+	Submitted bool
+	Excluded  bool
+}
+
+func New(dir string) (*Backend, error) {
+	s, err := store.New(dir)
+	if err != nil {
+		return nil, err
+	}
+	c := music.New()
+	var session music.Session
+	if e := s.LoadSecret("google", &session); e == nil {
+		c.SetSession(session)
+	} else if !os.IsNotExist(e) {
+		return nil, errors.New("Sesi tersimpan tidak dapat dibuka dengan akun Windows ini")
+	}
+	return &Backend{Store: s, Music: c, Resolver: music.NewResolver(c), Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), History: music.NewHistory(c)}, nil
+}
+func (b *Backend) Run(ctx context.Context) {
+	go func() { _ = b.Music.Bootstrap(ctx) }()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				b.LastFM.Flush(ctx)
+			}
+		}
+	}()
+}
+func jsonOut(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+func failure(w http.ResponseWriter, status int, err error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+func decode(r *http.Request, v any) error {
+	defer r.Body.Close()
+	d := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
+func openURL(raw string) error {
+	if !strings.HasPrefix(raw, "https://www.last.fm/api/auth/?") {
+		return errors.New("Alamat autentikasi tidak diizinkan")
+	}
+	cmd := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", raw)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
+}
+func (b *Backend) Handler(assets http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/native-media", func(w http.ResponseWriter, r *http.Request) {
+		var s winmedia.State
+		if decode(r, &s) != nil || len(s.Title) > 1000 || len(s.Artist) > 1000 {
+			failure(w, 400, errors.New("Status media tidak valid"))
+			return
+		}
+		if b.NativeMedia != nil {
+			b.NativeMedia.Update(s)
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		s := b.Music.Session()
+		var mediaStatus winmedia.Status
+		if b.NativeMedia != nil {
+			mediaStatus = b.NativeMedia.Status()
+		}
+		jsonOut(w, map[string]any{"nativeMedia": mediaStatus, "google": map[string]any{"connected": s.Cookies != "" && !b.Music.Expired(), "expired": b.Music.Expired(), "name": s.Name}, "lastfm": b.LastFM.Status(), "history": b.History.Status(), "version": "0.1.0"})
+	})
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		s, e := b.Store.State()
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		for i := range s.Queue {
+			s.Queue[i] = model.NormalizeItem(s.Queue[i])
+		}
+		jsonOut(w, s)
+	})
+	mux.HandleFunc("PUT /api/state", func(w http.ResponseWriter, r *http.Request) {
+		var s model.State
+		if e := decode(r, &s); e != nil {
+			failure(w, 400, errors.New("Keadaan pemutar tidak valid"))
+			return
+		}
+		if e := store.ValidateState(s); e != nil {
+			failure(w, 400, e)
+			return
+		}
+		for i := range s.Queue {
+			s.Queue[i] = model.NormalizeItem(s.Queue[i])
+		}
+		if e := b.Store.Write("state.json", s); e != nil {
+			failure(w, 500, errors.New("Queue gagal disimpan"))
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/google/start", func(w http.ResponseWriter, r *http.Request) {
+		if e := b.Browser.Start(); e != nil {
+			failure(w, 409, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/google/complete", b.completeGoogle)
+	mux.HandleFunc("POST /api/google/cancel", func(w http.ResponseWriter, r *http.Request) {
+		b.authMu.Lock()
+		defer b.authMu.Unlock()
+		if e := b.Browser.Close(); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/google/logout", func(w http.ResponseWriter, r *http.Request) {
+		b.authMu.Lock()
+		defer b.authMu.Unlock()
+		if e := b.Browser.Close(); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		if e := b.Store.DeleteSecret("google"); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		b.Music.SetSession(music.Session{})
+		b.History.Reset()
+		b.mu.Lock()
+		b.play = nil
+		b.mu.Unlock()
+		s, e := b.Store.State()
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		s.Queue = []model.Item{}
+		s.Index = -1
+		s.Position = 0
+		if e = b.Store.Write("state.json", s); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/search", func(w http.ResponseWriter, r *http.Request) {
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		if q == "" || len(q) > 300 {
+			failure(w, 400, errors.New("Isi pencarian antara 1 dan 300 karakter"))
+			return
+		}
+		body := map[string]any{"query": q}
+		if p := music.SearchParams(r.URL.Query().Get("kind")); p != "" {
+			body["params"] = p
+		}
+		raw, e := b.Music.Request(r.Context(), "search", body)
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, music.ParsePage(raw, "Hasil pencarian", b.Music.Session().Cookies != ""))
+	})
+	mux.HandleFunc("GET /api/browse", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if len(id) > 250 || !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(id) {
+			failure(w, 400, errors.New("Koleksi tidak valid"))
+			return
+		}
+		personal := b.Music.Session().Cookies != ""
+		if strings.HasPrefix(id, "FEmusic_library") && !personal {
+			failure(w, 401, errors.New("Masuk Google untuk membuka koleksi akun"))
+			return
+		}
+		raw, e := b.Music.Request(r.Context(), "browse", map[string]any{"browseId": id})
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		page := music.ParsePage(raw, "Pilihan musik", personal)
+		if id == "VLLM" {
+			for i := range page.Items {
+				page.Items[i].Liked = true
+			}
+			for s := range page.Shelves {
+				for i := range page.Shelves[s].Items {
+					page.Shelves[s].Items[i].Liked = true
+				}
+			}
+		}
+		jsonOut(w, page)
+	})
+	mux.HandleFunc("GET /api/continue", func(w http.ResponseWriter, r *http.Request) {
+		endpoint := r.URL.Query().Get("endpoint")
+		token := r.URL.Query().Get("token")
+		if (endpoint != "browse" && endpoint != "search") || token == "" || len(token) > 30000 {
+			failure(w, 400, errors.New("Halaman lanjutan tidak valid"))
+			return
+		}
+		raw, e := b.Music.Request(r.Context(), endpoint, map[string]any{"continuation": token})
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, music.ParsePage(raw, "Musik lainnya", b.Music.Session().Cookies != ""))
+	})
+	mux.HandleFunc("GET /api/radio", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if !validVideo(id) {
+			failure(w, 400, errors.New("Lagu tidak valid"))
+			return
+		}
+		raw, e := b.Music.Request(r.Context(), "next", map[string]any{"videoId": id, "playlistId": "RDAMVM" + id, "isAudioOnly": true})
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		p := music.ParsePage(raw, "Rekomendasi lanjutan", b.Music.Session().Cookies != "")
+		for i := range p.Items {
+			p.Items[i].Recommended = true
+		}
+		jsonOut(w, p)
+	})
+	mux.HandleFunc("GET /api/like", func(w http.ResponseWriter, r *http.Request) {
+		if b.Music.Session().Cookies == "" || b.Music.Expired() {
+			failure(w, 401, errors.New("Masuk Google untuk memeriksa like"))
+			return
+		}
+		id := r.URL.Query().Get("id")
+		if !validVideo(id) {
+			failure(w, 400, errors.New("Lagu tidak valid"))
+			return
+		}
+		raw, err := b.Music.Request(r.Context(), "next", map[string]any{"videoId": id, "isAudioOnly": true})
+		if err != nil {
+			failure(w, 502, err)
+			return
+		}
+		liked, known := music.ParseTrackLike(raw, id)
+		jsonOut(w, map[string]bool{"liked": liked, "known": known})
+	})
+	mux.HandleFunc("POST /api/like", func(w http.ResponseWriter, r *http.Request) {
+		if b.Music.Session().Cookies == "" {
+			failure(w, 401, errors.New("Masuk Google untuk menyukai lagu"))
+			return
+		}
+		var v struct {
+			ID    string `json:"id"`
+			Liked bool   `json:"liked"`
+		}
+		if decode(r, &v) != nil || !validVideo(v.ID) {
+			failure(w, 400, errors.New("Lagu tidak valid"))
+			return
+		}
+		endpoint := "like/removelike"
+		if v.Liked {
+			endpoint = "like/like"
+		}
+		_, e := b.Music.Request(r.Context(), endpoint, map[string]any{"target": map[string]any{"videoId": v.ID}})
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/playlist/add", func(w http.ResponseWriter, r *http.Request) {
+		if b.Music.Session().Cookies == "" {
+			failure(w, 401, errors.New("Masuk Google untuk mengubah playlist"))
+			return
+		}
+		var v struct {
+			PlaylistID string `json:"playlistId"`
+			VideoID    string `json:"videoId"`
+		}
+		if decode(r, &v) != nil || !validVideo(v.VideoID) || len(v.PlaylistID) > 200 || v.PlaylistID == "" {
+			failure(w, 400, errors.New("Playlist tidak valid"))
+			return
+		}
+		_, e := b.Music.Request(r.Context(), "browse/edit_playlist", map[string]any{"playlistId": strings.TrimPrefix(v.PlaylistID, "VL"), "actions": []any{map[string]any{"action": "ACTION_ADD_VIDEO", "addedVideoId": v.VideoID}}})
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/playlist/remove", func(w http.ResponseWriter, r *http.Request) {
+		if b.Music.Session().Cookies == "" {
+			failure(w, 401, errors.New("Masuk Google untuk mengubah playlist"))
+			return
+		}
+		var v struct {
+			PlaylistID string `json:"playlistId"`
+			VideoID    string `json:"videoId"`
+			SetVideoID string `json:"setVideoId"`
+		}
+		if decode(r, &v) != nil || !validVideo(v.VideoID) || v.SetVideoID == "" || len(v.SetVideoID) > 300 || v.PlaylistID == "" || len(v.PlaylistID) > 200 {
+			failure(w, 400, errors.New("Item playlist tidak valid"))
+			return
+		}
+		_, err := b.Music.Request(r.Context(), "browse/edit_playlist", map[string]any{"playlistId": strings.TrimPrefix(v.PlaylistID, "VL"), "actions": []any{map[string]any{"action": "ACTION_REMOVE_VIDEO", "removedVideoId": v.VideoID, "setVideoId": v.SetVideoID}}})
+		if err != nil {
+			failure(w, 502, err)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			ID      string `json:"id"`
+			Quality string `json:"quality"`
+		}
+		if decode(r, &v) != nil || !validVideo(v.ID) {
+			failure(w, 400, errors.New("Lagu tidak valid"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		s, e := b.Resolver.Resolve(ctx, v.ID, v.Quality)
+		if e != nil {
+			failure(w, 502, e)
+			return
+		}
+		jsonOut(w, s)
+	})
+	mux.HandleFunc("GET /api/audio/", b.Resolver.ServeAudio)
+	mux.HandleFunc("HEAD /api/audio/", b.Resolver.ServeAudio)
+	mux.HandleFunc("POST /api/lastfm/configure", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Key    string `json:"key"`
+			Secret string `json:"secret"`
+		}
+		if decode(r, &v) != nil {
+			failure(w, 400, errors.New("Kredensial tidak valid"))
+			return
+		}
+		if e := b.LastFM.Configure(v.Key, v.Secret); e != nil {
+			failure(w, 400, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/lastfm/start", func(w http.ResponseWriter, r *http.Request) {
+		u, e := b.LastFM.Begin(r.Context())
+		if e == nil {
+			e = openURL(u)
+		}
+		if e != nil {
+			failure(w, 400, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/lastfm/complete", func(w http.ResponseWriter, r *http.Request) {
+		if e := b.LastFM.Complete(r.Context()); e != nil {
+			failure(w, 400, e)
+			return
+		}
+		jsonOut(w, b.LastFM.Status())
+	})
+	mux.HandleFunc("POST /api/lastfm/pause", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Paused bool `json:"paused"`
+		}
+		if decode(r, &v) != nil {
+			failure(w, 400, errors.New("Status tidak valid"))
+			return
+		}
+		if e := b.LastFM.Pause(v.Paused); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		b.mu.Lock()
+		if b.play != nil {
+			b.play.Excluded = true
+		}
+		b.mu.Unlock()
+		jsonOut(w, b.LastFM.Status())
+	})
+	mux.HandleFunc("POST /api/lastfm/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		if e := b.LastFM.Disconnect(); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, b.LastFM.Status())
+	})
+	mux.HandleFunc("POST /api/playback/start", b.startPlayback)
+	mux.HandleFunc("POST /api/playback/tick", b.tickPlayback)
+	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, map[string]bool{"ok": true})
+		if b.Quit != nil {
+			go b.Quit()
+		}
+	})
+	if assets != nil {
+		mux.Handle("/", assets)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/audio/") {
+			if r.Header.Get("X-YTM-Client") != "desktop" {
+				failure(w, 403, errors.New("Permintaan aplikasi diperlukan"))
+				return
+			}
+			if o := r.Header.Get("Origin"); o != "" && o != "http://wails.localhost" && o != "https://wails.localhost" && o != "wails://wails.localhost" && o != "http://127.0.0.1:5173" && o != "http://127.0.0.1:34115" {
+				failure(w, 403, errors.New("Origin tidak diizinkan"))
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+func validVideo(id string) bool { return regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`).MatchString(id) }
+func (b *Backend) completeGoogle(w http.ResponseWriter, r *http.Request) {
+	b.authMu.Lock()
+	defer b.authMu.Unlock()
+	s, e := b.Browser.Capture(r.Context())
+	if e != nil {
+		failure(w, 400, e)
+		return
+	}
+	previousAccount := b.Music.Session()
+	probe := music.New()
+	probe.SetSession(s)
+	raw, e := probe.Request(r.Context(), "account/account_menu", map[string]any{})
+	if e != nil {
+		failure(w, 401, e)
+		return
+	}
+	s.Name = music.ParseAccount(raw)
+	s.Account = music.ParseAccountIdentity(raw)
+	sameAccount := previousAccount.Account != "" && previousAccount.Account == s.Account
+	if s.Name == "" {
+		failure(w, 401, errors.New("Akun belum terverifikasi. Pastikan login Google selesai di browser"))
+		return
+	}
+	if e = b.Store.SaveSecret("google", s); e != nil {
+		failure(w, 500, errors.New("Sesi gagal disimpan secara aman"))
+		return
+	}
+	b.Music.SetSession(s)
+	b.History.Reset()
+	b.mu.Lock()
+	b.play = nil
+	b.mu.Unlock()
+	state, e := b.Store.State()
+	if e != nil {
+		failure(w, 500, e)
+		return
+	}
+	if !sameAccount {
+		state.Queue = []model.Item{}
+		state.Index = -1
+		state.Position = 0
+	}
+	if e = b.Store.Write("state.json", state); e != nil {
+		failure(w, 500, e)
+		return
+	}
+	cleanupError := ""
+	if e = b.Browser.Close(); e != nil {
+		cleanupError = e.Error()
+	}
+	jsonOut(w, map[string]any{"connected": true, "name": s.Name, "cleanupWarning": cleanupError, "queueRetained": sameAccount})
+}
+func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
+	var t model.Item
+	if decode(r, &t) != nil || !validVideo(t.ID) || t.Kind != "song" {
+		failure(w, 400, errors.New("Lagu tidak valid"))
+		return
+	}
+	t = model.NormalizeItem(t)
+	var raw [16]byte
+	if _, e := rand.Read(raw[:]); e != nil {
+		failure(w, 500, e)
+		return
+	}
+	id := hex.EncodeToString(raw[:])
+	status := b.LastFM.Status()
+	b.mu.Lock()
+	previous := b.play
+	b.play = &playSession{ID: id, Track: t, Timestamp: time.Now().Unix(), Last: time.Now(), Playing: true, Excluded: !status.Connected || status.Paused}
+	b.mu.Unlock()
+	if previous != nil {
+		b.History.End(previous.ID)
+	}
+	b.History.Start(id, t.ID)
+	go b.LastFM.NowPlaying(context.Background(), t)
+	jsonOut(w, map[string]string{"id": id})
+}
+func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
+	var v struct {
+		ID       string  `json:"id"`
+		Position float64 `json:"position"`
+		Playing  bool    `json:"playing"`
+	}
+	if decode(r, &v) != nil || v.Position < 0 {
+		failure(w, 400, errors.New("Playback tidak valid"))
+		return
+	}
+	b.mu.Lock()
+	p := b.play
+	if p == nil || p.ID != v.ID {
+		b.mu.Unlock()
+		jsonOut(w, map[string]bool{"ok": false})
+		return
+	}
+	now := time.Now()
+	delta := ListenedDelta(now.Sub(p.Last).Seconds(), v.Position-p.Position, p.Playing)
+	p.Listened += delta
+	p.Last = now
+	p.Position = v.Position
+	p.Playing = v.Playing
+	if !p.Submitted && !p.Excluded && scrobble.Eligible(p.Track.Duration, p.Listened) {
+		if e := b.LastFM.Enqueue(p.ID, p.Track, p.Timestamp); e != nil {
+			b.mu.Unlock()
+			failure(w, 500, e)
+			return
+		}
+		p.Submitted = true
+		go b.LastFM.Flush(context.Background())
+	}
+	b.mu.Unlock()
+	b.History.Tick(v.ID, v.Position, delta, v.Playing)
+	jsonOut(w, map[string]bool{"ok": true})
+}
+func ListenedDelta(elapsed, advanced float64, playing bool) float64 {
+	if !playing || elapsed <= 0 || elapsed > 12 || advanced <= 0 || advanced > elapsed+1.5 {
+		return 0
+	}
+	if advanced < elapsed {
+		return advanced
+	}
+	return elapsed
+}
+
+func (b *Backend) String() string { return fmt.Sprintf("YouTube Music Desktop (%s)", b.Store.Dir) }

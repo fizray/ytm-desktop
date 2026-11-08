@@ -1,0 +1,67 @@
+package model
+
+import "strings"
+
+// NormalizeItem repairs the old Home subtitle stored as an artist in saved queues.
+// Only a known type prefix followed by a separator is removed.
+func NormalizeItem(i Item) Item {
+	if i.Kind != "song" {
+		return i
+	}
+	for _, sep := range []string{" • ", " · "} {
+		for _, prefix := range []string{"Song", "Video"} {
+			if strings.HasPrefix(i.Artist, prefix+sep) {
+				i.Artist = strings.TrimSpace(strings.Split(strings.TrimPrefix(i.Artist, prefix+sep), sep)[0])
+				return i
+			}
+		}
+	}
+	return i
+}
+
+type Item struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Artist       string `json:"artist"`
+	Album        string `json:"album,omitempty"`
+	Thumbnail    string `json:"thumbnail,omitempty"`
+	Duration     int    `json:"duration"`
+	Kind         string `json:"kind"`
+	BrowseID     string `json:"browseId,omitempty"`
+	PlaylistID   string `json:"playlistId,omitempty"`
+	SetVideoID   string `json:"setVideoId,omitempty"`
+	Liked        bool   `json:"liked,omitempty"`
+	Recommended  bool   `json:"recommended,omitempty"`
+	ShuffleOrder *int   `json:"shuffleOrder,omitempty"`
+	QueueSource  string `json:"queueSource,omitempty"`
+}
+
+type Shelf struct {
+	Title string `json:"title"`
+	Items []Item `json:"items"`
+}
+
+type Page struct {
+	Title        string  `json:"title"`
+	Shelves      []Shelf `json:"shelves"`
+	Items        []Item  `json:"items"`
+	Personal     bool    `json:"personal"`
+	Continuation string  `json:"continuation,omitempty"`
+}
+
+type State struct {
+	Version   int     `json:"version"`
+	Queue     []Item  `json:"queue"`
+	Index     int     `json:"index"`
+	Position  float64 `json:"position"`
+	Volume    float64 `json:"volume"`
+	Autoplay  bool    `json:"autoplay"`
+	QueueOpen bool    `json:"queueOpen"`
+	Quality   string  `json:"quality"`
+	Shuffle   bool    `json:"shuffle"`
+	Repeat    string  `json:"repeat,omitempty"`
+}
+
+func DefaultState() State {
+	return State{Version: 1, Queue: []Item{}, Index: -1, Volume: .7, Autoplay: true, QueueOpen: true, Quality: "highest"}
+}

@@ -1,0 +1,107 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"ytmusic-desktop/internal/model"
+)
+
+type Store struct {
+	Dir string
+	mu  sync.Mutex
+}
+
+func New(dir string) (*Store, error) {
+	if dir == "" {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			return nil, err
+		}
+		dir = filepath.Join(base, "ytmusic-desktop")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return &Store{Dir: dir}, nil
+}
+
+func (s *Store) Read(name string, dest any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, err := os.ReadFile(filepath.Join(s.Dir, name))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dest)
+}
+
+func (s *Store) Write(name string, value any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return s.atomicWrite(name, b)
+}
+
+func (s *Store) atomicWrite(name string, b []byte) error {
+	f, err := os.CreateTemp(s.Dir, ".write-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err = f.Chmod(0600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err = f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(s.Dir, name))
+}
+
+func (s *Store) State() (model.State, error) {
+	v := model.DefaultState()
+	err := s.Read("state.json", &v)
+	if errors.Is(err, os.ErrNotExist) {
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	return v, ValidateState(v)
+}
+
+func ValidateState(s model.State) error {
+	if s.Repeat != "" && s.Repeat != "off" && s.Repeat != "all" && s.Repeat != "one" {
+		return errors.New("Mode repeat tidak valid")
+	}
+	if len(s.Queue) > 5000 || s.Index < -1 || s.Index >= len(s.Queue) || s.Position < 0 || s.Volume < 0 || s.Volume > 1 {
+		return errors.New("Keadaan queue tidak valid")
+	}
+	if len(s.Queue) > 0 && s.Index == -1 {
+		return errors.New("Queue harus memiliki lagu aktif")
+	}
+	if s.Quality != "highest" && s.Quality != "balanced" {
+		return errors.New("Pilihan kualitas tidak valid")
+	}
+	for _, item := range s.Queue {
+		if item.ID == "" || item.Kind != "song" {
+			return errors.New("Queue hanya menerima lagu")
+		}
+	}
+	return nil
+}

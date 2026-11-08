@@ -1,0 +1,113 @@
+package music
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestSongIdentityDoesNotBecomeArtist(t *testing.T) {
+	const fixture = `{"contents":[{"musicShelfRenderer":{"title":{"runs":[{"text":"Songs"}]},"contents":[{"musicResponsiveListItemRenderer":{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"A song","navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"An artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCARTIST","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}]}}}],"fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"3:42"}}}]}}]}}]}`
+	var data any
+	if e := json.Unmarshal([]byte(fixture), &data); e != nil {
+		t.Fatal(e)
+	}
+	p := ParsePage(data, "Search", false)
+	if len(p.Items) != 1 || p.Items[0].Kind != "song" || p.Items[0].ID != "abcdefghijk" || p.Items[0].Duration != 222 {
+		t.Fatalf("parse %+v", p)
+	}
+}
+func TestRangeBoundaries(t *testing.T) {
+	cases := []struct {
+		value              string
+		length, start, end int64
+		bad                bool
+	}{{"bytes=0-", 100, 0, 99, false}, {"bytes=20-200", 100, 20, 99, false}, {"bytes=-20", 100, 80, 99, false}, {"bytes=100-", 100, 0, 0, true}, {"bytes=0-1,4-8", 100, 0, 0, true}, {"bytes=5-2", 100, 0, 0, true}}
+	for _, c := range cases {
+		s, e, err := parseRange(c.value, c.length)
+		if (err != nil) != c.bad || err == nil && (s != c.start || e != c.end) {
+			t.Errorf("%s: %d-%d %v", c.value, s, e, err)
+		}
+	}
+}
+
+func TestAlbumNavigationBeatsOverlayPlayback(t *testing.T) {
+	raw := map[string]any{"musicTwoRowItemRenderer": map[string]any{"title": map[string]any{"simpleText": "An album"}, "navigationEndpoint": map[string]any{"browseEndpoint": map[string]any{"browseId": "MPRE_album"}}, "overlay": map[string]any{"watchEndpoint": map[string]any{"videoId": "abcdefghijk"}}}}
+	p := ParsePage(raw, "Album", false)
+	if len(p.Items) != 1 || p.Items[0].Kind != "album" || p.Items[0].ID != "MPRE_album" {
+		t.Fatalf("album became a song: %+v", p.Items)
+	}
+}
+func TestRadioPanelParsing(t *testing.T) {
+	var data any
+	_ = json.Unmarshal([]byte(`{"playlistPanelRenderer":{"contents":[{"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","title":{"simpleText":"Next song"},"longBylineText":{"simpleText":"Artist"},"lengthText":{"simpleText":"4:05"}}}]}}`), &data)
+	p := ParsePage(data, "Radio", false)
+	if len(p.Items) != 1 || p.Items[0].Duration != 245 || p.Items[0].Kind != "song" {
+		t.Fatalf("missing radio items: %+v", p)
+	}
+}
+
+func TestContinuationFromBothResponseShapes(t *testing.T) {
+	for _, fixture := range []string{`{"continuations":[{"nextContinuationData":{"continuation":"next-token"}}]}`, `{"contents":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next-token"}}}}]}`} {
+		var data any
+		_ = json.Unmarshal([]byte(fixture), &data)
+		if p := ParsePage(data, "Page", false); p.Continuation != "next-token" {
+			t.Fatalf("missing continuation for %s", fixture)
+		}
+	}
+}
+
+func TestHomeSongMetadataAndToggleLike(t *testing.T) {
+	const fixture = `{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"5X","navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}]},"subtitle":{"runs":[{"text":"Song"},{"text":" • "},{"text":"Don Toliver","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}},{"text":" • "},{"text":"Album","navigationEndpoint":{"browseEndpoint":{"browseId":"MPRE_album","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}}}}}]},"menu":{"menuRenderer":{"items":[{"toggleMenuServiceItemRenderer":{"defaultServiceEndpoint":{"likeEndpoint":{"status":"INDIFFERENT","target":{"videoId":"abcdefghijk"}}}}}]}}}}`
+	var raw any
+	if err := json.Unmarshal([]byte(fixture), &raw); err != nil {
+		t.Fatal(err)
+	}
+	p := ParsePage(raw, "Home", true)
+	if len(p.Items) != 1 {
+		t.Fatal(p)
+	}
+	i := p.Items[0]
+	if i.Artist != "Don Toliver" || i.Album != "Album" || !i.Liked {
+		t.Fatalf("bad song metadata: %+v", i)
+	}
+}
+
+func TestUnlinkedHomeSongSubtitle(t *testing.T) {
+	for _, sep := range []string{" • ", " · "} {
+		raw := map[string]any{"title": map[string]any{"simpleText": "5X"}, "subtitle": map[string]any{"simpleText": "Song" + sep + "Don Toliver" + sep + "2:12"}, "navigationEndpoint": map[string]any{"watchEndpoint": map[string]any{"videoId": "abcdefghijk"}}}
+		i := parseItem(raw, false)
+		if i.Artist != "Don Toliver" || i.Duration != 132 {
+			t.Fatalf("bad fallback metadata: %+v", i)
+		}
+	}
+}
+
+func TestTrackLikeStatusIsScopedToRequestedVideo(t *testing.T) {
+	for _, status := range []string{"LIKE", "INDIFFERENT"} {
+		var raw any
+		fixture := `{"contents":[{"playlistPanelVideoRenderer":{"videoId":"other_video","menu":{"likeStatus":"LIKE"}}},{"playlistPanelVideoRenderer":{"videoId":"abcdefghijk","menu":{"toggleMenuServiceItemRenderer":{"defaultServiceEndpoint":{"likeEndpoint":{"status":"` + status + `"}}}}}}]}`
+		_ = json.Unmarshal([]byte(fixture), &raw)
+		liked, known := ParseTrackLike(raw, "abcdefghijk")
+		if !known || liked != (status == "INDIFFERENT") {
+			t.Fatalf("%s: %v %v", status, liked, known)
+		}
+		if _, known := ParseTrackLike(raw, "missing____"); known {
+			t.Fatal("borrowed another video's like")
+		}
+	}
+}
+
+func TestHomeTwoRowCoverUsesThumbnailRenderer(t *testing.T) {
+	var raw any
+	const fixture = `{"musicTwoRowItemRenderer":{"title":{"simpleText":"Home song"},"navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}},"thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/cover-small","width":60},{"url":"https://lh3.googleusercontent.com/cover-large","width":544}]}}},"menu":{"thumbnail":{"thumbnails":[{"url":"https://example.com/unrelated-menu-image"}]}}}}`
+	if err := json.Unmarshal([]byte(fixture), &raw); err != nil {
+		t.Fatal(err)
+	}
+	p := ParsePage(raw, "Home", false)
+	if len(p.Items) != 1 || p.Items[0].Thumbnail != "https://lh3.googleusercontent.com/cover-large" {
+		t.Fatalf("missing/wrong Home cover: %+v", p.Items)
+	}
+	if p.Shelves[0].Items[0].Thumbnail != p.Items[0].Thumbnail {
+		t.Fatal("shelf lost cover")
+	}
+}

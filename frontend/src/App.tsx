@@ -1,0 +1,2329 @@
+import { useEffect, useRef, useState } from "react";
+import { GaplessStream } from "./GaplessStream";
+import { HeaderClock } from "./HeaderClock";
+import type { ReactNode } from "react";
+import {
+  ActionIcon,
+  Alert,
+  Avatar,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  Loader,
+  Menu,
+  Modal,
+  PasswordInput,
+  SegmentedControl,
+  Select,
+  Slider,
+  Stack,
+  Switch,
+  Tabs,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  AudioLines,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Disc3,
+  Ellipsis,
+  ExternalLink,
+  GripVertical,
+  Heart,
+  Home,
+  Info,
+  Library,
+  ListEnd,
+  ListMusic,
+  LogIn,
+  LogOut,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Repeat,
+  Repeat1,
+  Search,
+  Settings,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { api } from "./api";
+import { ShelfCarousel } from "./ShelfCarousel";
+import { addQueue, moveQueue, removeQueue, replaceQueue, time, nextQueueIndex, shuffleUpcoming, selectRecommendations } from "./queue";
+import { defaults } from "./types";
+import type { Item, Page, PlayerState, Status, StreamInfo } from "./types";
+
+type View = {
+  type: "home" | "explore" | "library" | "search" | "browse";
+  title: string;
+  id?: string;
+  query?: string;
+  kind?: string;
+};
+const initialView: View = { type: "home", title: "Home", id: "FEmusic_home" };
+const fail = (error: unknown): void => {
+  notifications.show({
+    title: "Belum berhasil",
+    message: error instanceof Error ? error.message : "Coba lagi sebentar.",
+    color: "red",
+  });
+};
+const iconSize = 19;
+
+function Cover({ item, size = 48 }: { item?: Item; size?: number }) {
+  return item?.thumbnail ? (
+    <img
+      className={`cover ${item.kind === "artist" ? "artist-cover" : ""}`}
+      width={size}
+      height={size}
+      src={item.thumbnail}
+      alt=""
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={(e) => {
+        e.currentTarget.style.visibility = "hidden";
+      }}
+    />
+  ) : (
+    <div
+      className="cover cover-placeholder"
+      style={{ width: size, height: size }}
+    >
+      <Music2 size={Math.min(size / 2, 30)} />
+    </div>
+  );
+}
+function IconButton({
+  label,
+  children,
+  active,
+  ...props
+}: {
+  label: string;
+  children: ReactNode;
+  active?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+}) {
+  return (
+    <Tooltip label={label} withArrow>
+      <ActionIcon
+        aria-label={label}
+        aria-pressed={active}
+        variant={active ? "light" : "subtle"}
+        color={active ? "red" : "gray"}
+        size="lg"
+        {...props}
+      >
+        {children}
+      </ActionIcon>
+    </Tooltip>
+  );
+}
+
+export default function App() {
+  const [state, setState] = useState<PlayerState>(defaults);
+  const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [view, setView] = useState<View>(initialView);
+  const [back, setBack] = useState<View[]>([]);
+  const [page, setPage] = useState<Page | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState("");
+  const [search, setSearch] = useState("");
+  const [reload, setReload] = useState(0);
+  const [settings, setSettings] = useState(false);
+  const [login, setLogin] = useState(false);
+  const [loginStarted, setLoginStarted] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [playlistTarget, setPlaylistTarget] = useState<Item | null>(null);
+  const [playlistID, setPlaylistID] = useState<string | null>(null);
+  const [playlists, setPlaylists] = useState<Item[]>([]);
+  const [libraryTab, setLibraryTab] = useState("playlists");
+  const [playing, setPlaying] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [seekPreview, setSeekPreview] = useState<number | null>(null);
+  const [activeSlot, setActiveSlot] = useState(0);
+  const [preloadedID, setPreloadedID] = useState("");
+  const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [stream, setStream] = useState<StreamInfo | null>(null);
+  const [playError, setPlayError] = useState("");
+  const [info, setInfo] = useState(false);
+  const [nonce, setNonce] = useState(0);
+  const [likes, setLikes] = useState<Record<string, boolean>>({});
+  const likeRevision = useRef(0);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [serviceWarning, setServiceWarning] = useState("");
+  const audio = useRef<HTMLAudioElement>(null);
+  const slots = useRef<Array<HTMLAudioElement | null>>([null, null]);
+  const activeSlotRef = useRef(0);
+  const preloaded = useRef<{
+    id: string;
+    quality: string;
+    info: StreamInfo;
+    slot: number;
+    created: number;
+  } | null>(null);
+  const preloadAbort = useRef<AbortController | null>(null);
+  const gapless = useRef<GaplessStream | null>(null);
+  const gaplessHandoff = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const radioRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const radioGeneration = useRef(0);
+  const failedAttempt = useRef(-1);
+  const latest = useRef(state);
+  latest.current = state;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const positionRef = useRef(position);
+  positionRef.current = position;
+  const resumePosition = useRef(0);
+  const intent = useRef(false);
+  const [playbackRequested, setPlaybackRequested] = useState(false);
+  const mediaActions = useRef<Partial<Record<MediaSessionAction, MediaSessionActionHandler>>>({});
+  function requestPlayback(value: boolean) {
+    intent.current = value;
+    setPlaybackRequested(value);
+  }
+  const sourceID = useRef("");
+  const playID = useRef("");
+  const endReport = useRef(Promise.resolve());
+  const generation = useRef(0);
+  const retry = useRef(0);
+  const consecutiveFailures = useRef(0);
+  const sessionSeen = useRef(new Set<string>());
+  const dragIndex = useRef(-1);
+  const saveChain = useRef(Promise.resolve());
+  const nativeMediaChain = useRef(Promise.resolve());
+  const googleFinishing = useRef(false);
+  const googleOpening = useRef(false);
+  const loginOpen = useRef(login);
+  loginOpen.current = login;
+  const current = state.queue[state.index];
+  const following = state.queue[nextQueueIndex(state, true)];
+  const currentLiked = current
+    ? (likes[current.id] ?? current.liked ?? false)
+    : false;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+
+  function playbackPosition() {
+    return gapless.current?.position() ?? audio.current?.currentTime ?? 0;
+  }
+  function playbackDuration() {
+    return gapless.current?.duration() ?? audio.current?.duration ?? currentRef.current?.duration ?? 0;
+  }
+  function seekPlayback(value: number) {
+    if (gapless.current) {
+      if (!gapless.current.seek(value)) fallbackStream("unbuffered-seek", value);
+    }
+    else if (audio.current) audio.current.currentTime = value;
+  }
+  function releaseGapless() {
+    gapless.current?.destroy();
+    gapless.current = null;
+    gaplessHandoff.current = false;
+  }
+  function fallbackStream(reason = "queue-changed", restorePosition?: number) {
+    const g = gapless.current;
+    if (!g || g.media !== audio.current) return;
+    const { info } = g.current;
+    const position = restorePosition ?? g.position();
+    releaseGapless();
+    resumePosition.current = position;
+    const media = audio.current!;
+    media.dataset.gaplessFallback = reason;
+    media.src = info.url;
+    media.load();
+    setStream({ ...info });
+    if (intent.current) void media.play().catch((e) => handlePlayRejection(e, generation.current));
+  }
+  function advanceGapless(manual = false) {
+    const g = gapless.current;
+    const s = latest.current;
+    const targetIndex = nextQueueIndex(s, !manual);
+    const item = s.queue[targetIndex];
+    if (!g?.following || !item || item.id !== g.following.id || !intent.current) return false;
+    radioGeneration.current++;
+    if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
+    const endedID = playID.current;
+    const endedPosition = g.duration();
+    if (manual) g.media.currentTime = g.following.start;
+    if (!g.advance(item.id)) return false;
+    if (endedID && endedID !== "starting")
+      endReport.current = api("playback/tick", {
+        id: endedID, position: manual ? positionRef.current : endedPosition, playing: false,
+      }).then(() => {}).catch(() => {});
+    gaplessHandoff.current = true;
+    generation.current++;
+    retry.current = 0;
+    playID.current = "";
+    positionRef.current = g.position();
+    setPosition(positionRef.current);
+    preloaded.current = null;
+    setPreloadedID("");
+    setState((previous) => ({ ...previous, index: targetIndex, position: 0 }));
+    setNonce((n) => n + 1);
+    return true;
+  }
+
+  async function refreshStatus() {
+    setStatus(await api<Status>("status"));
+  }
+  async function perform(name: string, action: () => Promise<void>) {
+    setBusy(name);
+    try {
+      await action();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy("");
+    }
+  }
+  async function openGoogleLogin() {
+    if (googleOpening.current) return;
+    googleOpening.current = true;
+    try {
+      await api("google/start", {});
+      if (loginOpen.current) setLoginStarted(true);
+      else await api("google/cancel", {});
+    } finally {
+      googleOpening.current = false;
+    }
+  }
+  async function finishGoogleLogin(background = false) {
+    if (googleFinishing.current) return;
+    googleFinishing.current = true;
+    try {
+      await saveChain.current;
+      const result = await api<{ cleanupWarning?: string }>(
+        "google/complete",
+        {},
+      );
+      requestPlayback(false);
+      audio.current?.pause();
+      const restored = await api<PlayerState>("state");
+      setState(restored);
+      setLikes({});
+      setPosition(restored.position);
+      if (result.cleanupWarning)
+        notifications.show({
+          title: "Login berhasil",
+          message: result.cleanupWarning,
+          color: "yellow",
+        });
+      await refreshStatus();
+      setLoginStarted(false);
+      setLogin(false);
+      setReload((n) => n + 1);
+      notifications.show({
+        title: "Google terhubung",
+        message: "Koleksi akun siap dimuat.",
+        color: "green",
+      });
+    } catch (e) {
+      if (!background) throw e;
+    } finally {
+      googleFinishing.current = false;
+    }
+  }
+  function closeGoogleLogin() {
+    setLogin(false);
+    setLoginStarted(false);
+    void api("google/cancel", {}).catch(fail);
+  }
+  useEffect(() => {
+    if (login && !loginStarted && location.hostname === "wails.localhost")
+      void perform("google-start", openGoogleLogin);
+  }, [login]);
+  useEffect(() => {
+    if (!login || !loginStarted) return;
+    const timer = setInterval(() => {
+      void finishGoogleLogin(true);
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [login, loginStarted]);
+  function navigate(next: View) {
+    setBack((previous) => [...previous, view]);
+    setView(next);
+  }
+  function persist() {
+    if (!ready) return;
+    const snapshot = { ...latest.current, position: positionRef.current };
+    saveChain.current = saveChain.current
+      .catch(() => {})
+      .then(() => api("state", snapshot, "PUT").then(() => {}))
+      .catch((e) => fail(e));
+  }
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api<PlayerState>("state"), api<Status>("status")])
+      .then(([saved, s]) => {
+        if (!cancelled) {
+          setState(saved);
+          setPosition(saved.position);
+          setStatus(s);
+          setReady(true);
+        }
+      })
+      .catch(fail);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    const timer = setTimeout(persist, 450);
+    return () => clearTimeout(timer);
+  }, [state, ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const timer = setInterval(persist, 5000);
+    return () => clearInterval(timer);
+  }, [ready]);
+  useEffect(() => {
+    if (!current?.id || !status?.google.connected) return;
+    const controller = new AbortController();
+    const id = current.id;
+    const revision = likeRevision.current;
+    api<{ liked: boolean; known: boolean }>(`like?id=${encodeURIComponent(id)}`, undefined, undefined, controller.signal)
+      .then((result) => {
+        if (result.known && !controller.signal.aborted && revision === likeRevision.current)
+          setLikes((s) => ({ ...s, [id]: result.liked }));
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [current?.id, status?.google.connected, status?.google.name]);
+  useEffect(() => {
+    if (!ready) return;
+    const timer = setInterval(() => {
+      void refreshStatus().catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [ready]);
+  useEffect(() => {
+    if (status?.google.expired) {
+      requestPlayback(false);
+      audio.current?.pause();
+      setLogin(true);
+    }
+  }, [status?.google.expired]);
+  useEffect(() => {
+    const onOnline = () => {
+      setOnline(true);
+      if (intent.current && audio.current?.ended && retry.current === 0 && sourceID.current === currentRef.current?.id) void next(true);
+      else if (intent.current) setNonce((n) => n + 1);
+    };
+    const onOffline = () => {
+      setOnline(false);
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setPage(null);
+    setPageError("");
+    setLoading(true);
+    let path: string;
+    if (view.type === "search")
+      path = `search?q=${encodeURIComponent(view.query ?? "")}&kind=${view.kind ?? ""}`;
+    else path = `browse?id=${encodeURIComponent(view.id ?? "FEmusic_home")}`;
+    if (view.type === "library" && !status?.google.connected) {
+      setLoading(false);
+      return;
+    }
+    api<Page>(path, undefined, undefined, controller.signal)
+      .then(setPage)
+      .catch((e) => {
+        if (e.name !== "AbortError") setPageError(e.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [view, reload, status?.google.connected]);
+  useEffect(() => {
+    if (audio.current) audio.current.volume = state.volume;
+  }, [state.volume]);
+
+  function begin(item: Item, context: Item[], mix = false) {
+    if (item.kind !== "song") {
+      navigate({
+        type: "browse",
+        title: item.title,
+        id:
+          item.browseId ?? (item.playlistId ? `VL${item.playlistId}` : item.id),
+      });
+      return;
+    }
+    radioGeneration.current++;
+    if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
+    retry.current = 0;
+    consecutiveFailures.current = 0;
+    requestPlayback(true);
+    positionRef.current = 0;
+    setPosition(0);
+    setState((previous) => {
+      if (!mix) return replaceQueue(previous, context, item);
+      const mixed = shuffleUpcoming({ ...previous, queue: context.filter(x => x.kind === "song").map(({ shuffleOrder: _order, ...song }) => song), index: -1, position: 0 }, true);
+      if (!mixed.queue.length) return previous;
+      return replaceQueue({ ...previous, shuffle: true }, mixed.queue, mixed.queue[0]);
+    });
+    setNonce((n) => n + 1);
+  }
+  function pickQueue(index: number) {
+    radioGeneration.current++;
+    if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
+    requestPlayback(true);
+    retry.current = 0;
+    positionRef.current = 0;
+    setPosition(0);
+    setState((s) => ({ ...s, index, position: 0 }));
+    setNonce((n) => n + 1);
+  }
+  async function next(natural = false, attempt = 0) {
+    if (advanceGapless(!natural)) return;
+    const s = latest.current;
+    const targetIndex = nextQueueIndex(s, natural);
+    if (targetIndex >= 0) {
+      pickQueue(targetIndex);
+      return;
+    }
+    if (s.autoplay && currentRef.current) {
+      setResolving(true);
+      const sourceId = currentRef.current.id;
+      const token = radioGeneration.current;
+      try {
+        const radio = await api<Page>(`radio?id=${sourceId}`);
+        if (!intent.current || token !== radioGeneration.current) return;
+        if (latest.current.queue[latest.current.index]?.id !== sourceId) return;
+        setServiceWarning("");
+        const additions = selectRecommendations(radio.items, latest.current.queue, sessionSeen.current);
+        if (additions.length) {
+          additions.forEach(item => sessionSeen.current.add(item.id));
+          setState((previous) => {
+            if (token !== radioGeneration.current || previous.queue[previous.index]?.id !== sourceId || previous.index + 1 < previous.queue.length) return previous;
+            return { ...previous, queue: [...previous.queue, ...additions], index: previous.queue.length, position: 0 };
+          });
+          positionRef.current = 0;
+          setPosition(0);
+          retry.current = 0;
+          return;
+        }
+      } catch (e) {
+        if (!intent.current || token !== radioGeneration.current || currentRef.current?.id !== sourceId) return;
+        setServiceWarning("Layanan musik belum dapat diakses. Lagu berikutnya akan dicoba lagi; audio yang sudah tersimpan dalam buffer tetap dapat diputar.");
+        if (attempt < 3) radioRetryTimer.current = setTimeout(() => {
+          if (intent.current && token === radioGeneration.current && currentRef.current?.id === sourceId) void next(natural, attempt + 1);
+        }, 1000 * 2 ** attempt);
+        return;
+      } finally {
+        if (token === radioGeneration.current) setResolving(false);
+      }
+    }
+    requestPlayback(false);
+    audio.current?.pause();
+  }
+  function previous() {
+    const a = audio.current;
+    if (a && playbackPosition() > 3) {
+      seekPlayback(0);
+      setPosition(0);
+    } else if (latest.current.index > 0) pickQueue(latest.current.index - 1);
+  }
+  function toggle() {
+    if (intent.current || playing) pausePlayback();
+    else playPlayback();
+  }
+  function pausePlayback() {
+    requestPlayback(false);
+    radioGeneration.current++;
+    if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
+    if (playID.current === "starting") playID.current = "";
+    audio.current?.pause();
+    generation.current++;
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    setResolving(false);
+    setBuffering(false);
+    persist();
+  }
+  function playPlayback() {
+    const a = audio.current;
+    if (!currentRef.current || !a) return;
+    requestPlayback(true);
+    retry.current = 0;
+    if (sourceID.current === currentRef.current.id && a.src && !a.error)
+      a.play().catch((e) => handlePlayRejection(e, generation.current));
+    else if (!resolving) setNonce((n) => n + 1);
+  }
+  function handlePlayRejection(error: unknown, ticket: number) {
+    if (ticket !== generation.current || !intent.current) return;
+    if (error instanceof DOMException && error.name === "AbortError") return;
+    playbackFailure(
+      error instanceof Error ? error.message : "Audio belum dapat diputar.",
+      ticket,
+      false,
+    );
+  }
+  function playbackFailure(
+    message: string,
+    ticket = generation.current,
+    _maySkip = true,
+  ) {
+    if (
+      ticket !== generation.current ||
+      failedAttempt.current === ticket ||
+      !intent.current
+    )
+      return;
+    failedAttempt.current = ticket;
+    setPlayError(message);
+    setResolving(false);
+    setBuffering(false);
+    setPlaying(false);
+    if (!intent.current || !navigator.onLine) return;
+    if (retry.current < 3) {
+      const delay = 1000 * 2 ** retry.current++;
+      const selectedID = currentRef.current?.id;
+      retryTimer.current = setTimeout(() => {
+        if (
+          intent.current &&
+          ticket === generation.current &&
+          selectedID === currentRef.current?.id
+        )
+          setNonce((n) => n + 1);
+      }, delay);
+      return;
+    }
+    setServiceWarning("Lagu yang dipilih belum dapat dimuat. Pemutaran akan dicoba lagi saat koneksi kembali atau kamu memilih coba lagi.");
+  }
+  useEffect(() => {
+    const selected = latest.current.queue[latest.current.index];
+    const a = audio.current;
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    if (!selected) {
+      releaseGapless();
+      if (a) {
+        a.pause();
+        a.removeAttribute("src");
+        a.load();
+      }
+      sourceID.current = "";
+      playID.current = "";
+      requestPlayback(false);
+      setPlaying(false);
+      setBuffering(false);
+      setStream(null);
+      setPosition(0);
+      preloadAbort.current?.abort();
+      preloaded.current = null;
+      setPreloadedID("");
+      for (const media of slots.current) {
+        if (media && media !== a) {
+          media.pause();
+          media.removeAttribute("src");
+          media.load();
+        }
+      }
+      return;
+    }
+    if (!intent.current || !ready || !a) {
+      if (a && sourceID.current && sourceID.current !== selected.id) {
+        releaseGapless();
+        a.pause();
+        a.removeAttribute("src");
+        a.load();
+        sourceID.current = "";
+        playID.current = "";
+        setStream(null);
+        setDuration(selected.duration);
+      }
+      return;
+    }
+    if (gaplessHandoff.current && gapless.current?.current.id === selected.id) {
+      gaplessHandoff.current = false;
+      sourceID.current = selected.id;
+      setStream(gapless.current.current.info);
+      setDuration(gapless.current.duration());
+      setResolving(false);
+      setBuffering(false);
+      setPlayError("");
+      void onPlaying();
+      return;
+    }
+    releaseGapless();
+    const ticket = ++generation.current;
+    const controller = new AbortController();
+    setSeekPreview(null);
+    resumePosition.current = positionRef.current;
+    a.pause();
+    playID.current = "";
+    sourceID.current = "";
+    setStream(null);
+    setResolving(true);
+    setBuffering(true);
+    setPlayError("");
+    function adopt(info: StreamInfo, slot: number, reuse: boolean) {
+      if (ticket !== generation.current || !intent.current) return;
+      const target = slots.current[slot];
+      if (!target) return;
+      activeSlotRef.current = slot;
+      audio.current = target;
+      setActiveSlot(slot);
+      sourceID.current = selected.id;
+      target.volume = latest.current.volume;
+      setStream(info);
+      setDuration(info.duration || selected.duration);
+      setResolving(false);
+      if (GaplessStream.supported(info)) {
+        delete target.dataset.gaplessFallback;
+        gapless.current = new GaplessStream(target, selected.id, info, fallbackStream);
+        target.src = gapless.current.url;
+        target.load();
+      } else if (!reuse) {
+        target.src = info.url;
+        target.load();
+      } else if (target.readyState >= 1) {
+        const resume = resumePosition.current;
+        resumePosition.current = 0;
+        if (resume > 0 && resume < target.duration - 1)
+          target.currentTime = resume;
+      }
+      setBuffering(target.readyState < 3 || target.seeking);
+      void target.play().catch((e) => handlePlayRejection(e, ticket));
+      if (a && a !== target) {
+        a.removeAttribute("src");
+        a.load();
+      }
+    }
+    const prepared = preloaded.current;
+    if (
+      prepared &&
+      prepared.id === selected.id &&
+      prepared.quality === latest.current.quality &&
+      Date.now() - prepared.created < 10 * 60 * 1000 &&
+      !slots.current[prepared.slot]?.error
+    ) {
+      preloaded.current = null;
+      setPreloadedID("");
+      adopt(prepared.info, prepared.slot, true);
+      return () => controller.abort();
+    }
+    preloadAbort.current?.abort();
+    preloaded.current = null;
+    setPreloadedID("");
+    const spare = slots.current[1 - activeSlotRef.current];
+    if (spare) {
+      spare.removeAttribute("src");
+      spare.load();
+    }
+    api<StreamInfo>(
+      "resolve",
+      { id: selected.id, quality: latest.current.quality },
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (ticket !== generation.current || !intent.current) return;
+        adopt(result, activeSlotRef.current, false);
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError" && ticket === generation.current)
+          playbackFailure(e.message, ticket, false);
+      })
+      .finally(() => {
+        if (ticket === generation.current) setResolving(false);
+      });
+    return () => {
+      controller.abort();
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    };
+  }, [current, nonce, ready]);
+
+  // Extend an exhausted radio queue before the last song ends, so its first
+  // recommendation can enter the same preload/continuous-buffer path.
+  useEffect(() => {
+    if (!ready || !current || following || !state.autoplay || !stream || !intent.current) return;
+    const controller = new AbortController();
+    const id = current.id;
+    const token = radioGeneration.current;
+    api<Page>(`radio?id=${encodeURIComponent(id)}`, undefined, undefined, controller.signal)
+      .then((radio) => {
+        if (controller.signal.aborted || !intent.current || token !== radioGeneration.current) return;
+        const snapshot = latest.current;
+        if (!snapshot.autoplay || snapshot.queue[snapshot.index]?.id !== id || snapshot.index + 1 < snapshot.queue.length) return;
+        const additions = selectRecommendations(radio.items, snapshot.queue, sessionSeen.current);
+        additions.forEach(item => sessionSeen.current.add(item.id));
+        setServiceWarning("");
+        setState((previous) => {
+          if (!previous.autoplay || previous.queue[previous.index]?.id !== id || previous.index + 1 < previous.queue.length) return previous;
+          return additions.length ? { ...previous, queue: [...previous.queue, ...additions] } : previous;
+        });
+      }).catch(() => {
+        if (!controller.signal.aborted && intent.current)
+          setServiceWarning("Layanan musik belum dapat diakses. Audio yang sudah tersimpan dalam buffer tetap dapat diputar; lagu berikutnya akan dicoba lagi saat diperlukan.");
+      });
+    return () => controller.abort();
+  }, [ready, current?.id, following?.id, state.autoplay, state.repeat, stream]);
+
+  useEffect(() => {
+    if (gapless.current?.following && gapless.current.following.id !== following?.id)
+      fallbackStream();
+    if (
+      !ready ||
+      !following ||
+      !current ||
+      !stream ||
+      sourceID.current !== current.id ||
+      (!gapless.current && audio.current?.src !== new URL(stream.url, location.href).href)
+    )
+      return;
+    if (
+      gapless.current?.following?.id === following.id ||
+      preloaded.current?.id === following.id &&
+      preloaded.current.quality === state.quality
+    )
+      return;
+    const controller = new AbortController();
+    preloadAbort.current?.abort();
+    preloadAbort.current = controller;
+    const slot = 1 - activeSlotRef.current;
+    const media = slots.current[slot];
+    if (!media) return;
+    preloaded.current = null;
+    setPreloadedID("");
+    media.removeAttribute("src");
+    media.load();
+    api<StreamInfo>(
+      "resolve",
+      { id: following.id, quality: state.quality },
+      undefined,
+      controller.signal,
+    )
+      .then((info) => {
+        if (controller.signal.aborted || slot === activeSlotRef.current) return;
+        const g = gapless.current;
+        if (g?.canAppend(info)) {
+          // Manual Next can reuse the resolved ticket even while the bounded
+          // continuous buffer is still finishing the current track.
+          preloaded.current = { id: following.id, quality: state.quality, info, slot, created: Date.now() };
+          void g.prepare(following.id, info, controller.signal, () => {
+            if (!controller.signal.aborted && gapless.current === g)
+              setPreloadedID(following.id);
+          });
+          return;
+        }
+        preloaded.current = {
+          id: following.id,
+          quality: state.quality,
+          info,
+          slot,
+          created: Date.now(),
+        };
+        media.preload = "auto";
+        media.src = info.url;
+        media.load();
+      })
+      .catch(() => {
+        /* A failed background preload never changes active playback. */
+      });
+    return () => controller.abort();
+  }, [following?.id, current?.id, state.index, state.repeat, state.quality, stream, ready, nonce]);
+  useEffect(
+    () => () => {
+      releaseGapless();
+      preloadAbort.current?.abort();
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    },
+    [],
+  );
+
+  function canPlay(media: HTMLAudioElement, slot: number) {
+    if (media !== audio.current) {
+      if (preloaded.current?.slot === slot && media.readyState >= 3)
+        setPreloadedID(preloaded.current.id);
+      return;
+    }
+    if (media.readyState >= 3 && !media.seeking) setBuffering(false);
+    if (intent.current && media.paused && !media.error)
+      void media
+        .play()
+        .catch((e) => handlePlayRejection(e, generation.current));
+  }
+  function commitSeek(value: number) {
+    setSeekPreview(null);
+    setPosition(value);
+    positionRef.current = value;
+    if (audio.current) {
+      if (audio.current.readyState >= 1) seekPlayback(value);
+      else resumePosition.current = value;
+      setBuffering(intent.current && audio.current.readyState < 3);
+    }
+    persist();
+  }
+
+  async function onPlaying() {
+    setPlaying(true);
+    setBuffering(false);
+    setPlayError("");
+    if (currentRef.current?.id) sessionSeen.current.add(currentRef.current.id);
+    consecutiveFailures.current = 0;
+    if (playID.current || !currentRef.current) return;
+    playID.current = "starting";
+    const item = {
+      ...currentRef.current,
+      duration: Math.round(
+        playbackDuration() || currentRef.current.duration,
+      ),
+    };
+    const selectedGeneration = generation.current;
+    try {
+      await endReport.current;
+      if (selectedGeneration !== generation.current || !intent.current) return;
+      const result = await api<{ id: string }>("playback/start", item);
+      if (selectedGeneration === generation.current) playID.current = result.id;
+    } catch (e) {
+      playID.current = "";
+      fail(e);
+    }
+  }
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const a = audio.current;
+      if (a && playID.current && playID.current !== "starting")
+        api("playback/tick", {
+          id: playID.current,
+          position: playbackPosition(),
+          playing: !a.paused && !a.ended && a.readyState >= 3,
+        }).catch(() => {});
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    if (current)
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: current.title,
+        artist: current.artist,
+        album: current.album ?? "",
+        artwork: current.thumbnail ? [{ src: current.thumbnail }] : [],
+      });
+    else navigator.mediaSession.metadata = null;
+    navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+  }, [current, playing]);
+  useEffect(() => {
+    if (!ready) return;
+    const snapshot={title:current?.title??"",artist:current?.artist??"",hasTrack:!!current,playing,
+      canNext:!!current&&(state.index+1<state.queue.length||state.autoplay),canPrevious:!!current};
+    nativeMediaChain.current=nativeMediaChain.current.catch(()=>{}).then(()=>api("native-media",snapshot)).then(()=>{}).catch(()=>{});
+  },[ready,current,playing,state.index,state.queue.length,state.autoplay]);
+  // Keep handlers installed across renders; dispatch through the latest controls.
+  mediaActions.current = {
+    play: playPlayback,
+    pause: pausePlayback,
+    stop: pausePlayback,
+    previoustrack: previous,
+    nexttrack: () => {
+      requestPlayback(true);
+      void next();
+    },
+    seekto: (event) => {
+      if (audio.current && event.seekTime !== undefined)
+        commitSeek(event.seekTime);
+    },
+  };
+  useEffect(() => {
+    const onCommand=(event:Event)=>{
+      const action=(event as CustomEvent<MediaSessionAction>).detail;
+      mediaActions.current[action]?.({action});
+    };
+    window.addEventListener("ytm-media-command",onCommand);
+    return ()=>window.removeEventListener("ytm-media-command",onCommand);
+  },[]);
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+    const actions = ["play", "pause", "stop", "previoustrack", "nexttrack", "seekto"] as const;
+    for (const action of actions)
+      navigator.mediaSession.setActionHandler(action, (details) => mediaActions.current[action]?.(details));
+    return () => {
+      for (const action of actions)
+        navigator.mediaSession.setActionHandler(action, null);
+    };
+  }, []);
+  useEffect(() => {
+    const handle = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (
+        target.closest(
+          'input,textarea,[contenteditable="true"],[role="dialog"]',
+        )
+      )
+        return;
+      if (e.code === "Space" && !target.closest('button,[role="button"]')) {
+        e.preventDefault();
+        toggle();
+      }
+    };
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, [playing, current]);
+
+  function add(item: Item, nextItem: boolean) {
+    setState((s) => addQueue(s, item, nextItem));
+    notifications.show({
+      message: nextItem
+        ? "Ditambahkan setelah lagu ini"
+        : "Ditambahkan ke antrean",
+      color: "gray",
+      autoClose: 1800,
+    });
+  }
+  function remove(index: number) {
+    if (index === latest.current.index) {
+      positionRef.current = 0;
+      setPosition(0);
+    }
+    setState((s) => removeQueue(s, index));
+  }
+  async function like(item: Item) {
+    likeRevision.current++;
+    await perform("like", async () => {
+      const checked = await api<{ liked: boolean; known: boolean }>(`like?id=${encodeURIComponent(item.id)}`);
+      if (!checked.known) throw new Error("Status like belum dapat diperiksa. Coba lagi sebentar.");
+      const liked = !checked.liked;
+      await api("like", { id: item.id, liked });
+      setLikes((s) => ({ ...s, [item.id]: liked }));
+      notifications.show({
+        message: liked ? "Lagu disukai di akun Google" : "Like dihapus",
+        color: "gray",
+      });
+    });
+  }
+  async function choosePlaylist(item: Item) {
+    setPlaylistTarget(item);
+    setPlaylistID(null);
+    await perform("playlists", async () => {
+      const p = await api<Page>("browse?id=FEmusic_liked_playlists");
+      setPlaylists(p.items.filter((i) => i.kind === "playlist"));
+    });
+  }
+  function trackMenu(item: Item, index?: number) {
+    return (
+      <Menu position="bottom-end" withinPortal>
+        <Menu.Target>
+          <ActionIcon
+            aria-label={`Menu ${item.title}`}
+            variant="subtle"
+            color="gray"
+          >
+            <Ellipsis size={19} />
+          </ActionIcon>
+        </Menu.Target>
+        <Menu.Dropdown>
+          {item.kind === "song" && (
+            <>
+              <Menu.Item
+                leftSection={<ListMusic size={16} />}
+                onClick={() => add(item, true)}
+              >
+                Putar berikutnya
+              </Menu.Item>
+              <Menu.Item
+                leftSection={<ListEnd size={16} />}
+                onClick={() => add(item, false)}
+              >
+                Tambahkan ke antrean
+              </Menu.Item>
+              <Menu.Divider />
+              <Menu.Item
+                disabled={!status?.google.connected}
+                leftSection={<Heart size={16} />}
+                onClick={() => void like(item)}
+              >
+                {(likes[item.id] ?? item.liked) ? "Hapus like" : "Sukai lagu"}
+              </Menu.Item>
+              <Menu.Item
+                disabled={!status?.google.connected}
+                leftSection={<Plus size={16} />}
+                onClick={() => void choosePlaylist(item)}
+              >
+                Tambahkan ke playlist
+              </Menu.Item>
+              {item.setVideoId &&
+                view.id?.startsWith("VL") &&
+                view.id !== "VLLM" &&
+                index === undefined && (
+                  <Menu.Item
+                    color="red"
+                    disabled={!status?.google.connected}
+                    leftSection={<Trash2 size={16} />}
+                    onClick={() =>
+                      void perform("playlist-remove", async () => {
+                        await api("playlist/remove", {
+                          playlistId: view.id,
+                          videoId: item.id,
+                          setVideoId: item.setVideoId,
+                        });
+                        setReload((n) => n + 1);
+                        notifications.show({
+                          message: "Lagu dihapus dari playlist",
+                          color: "gray",
+                        });
+                      })
+                    }
+                  >
+                    Hapus dari playlist
+                  </Menu.Item>
+                )}
+            </>
+          )}
+          {index !== undefined && (
+            <>
+              <Menu.Divider />
+              <Menu.Item
+                leftSection={<ArrowUp size={16} />}
+                disabled={index === 0}
+                onClick={() => setState((s) => moveQueue(s, index, index - 1))}
+              >
+                Pindah ke atas
+              </Menu.Item>
+              <Menu.Item
+                leftSection={<ArrowDown size={16} />}
+                disabled={index === state.queue.length - 1}
+                onClick={() => setState((s) => moveQueue(s, index, index + 1))}
+              >
+                Pindah ke bawah
+              </Menu.Item>
+              <Menu.Item
+                color="red"
+                leftSection={<Trash2 size={16} />}
+                onClick={() => remove(index)}
+              >
+                Hapus dari antrean
+              </Menu.Item>
+            </>
+          )}
+        </Menu.Dropdown>
+      </Menu>
+    );
+  }
+  function renderRows(items: Item[]) {
+    return (
+      <div className="track-table">
+        <div className="table-head">
+          <span>#</span>
+          <span>Judul</span>
+          <span className="album-column">Jenis</span>
+          <span>Durasi</span>
+          <span />
+        </div>
+        {items.map((item, i) => (
+          <div
+            className={`track-row ${current?.id === item.id ? "is-current" : ""}`}
+            key={`${item.kind}-${item.id}-${i}`}
+          >
+            <button
+              className="row-number"
+              aria-label={`Putar ${item.title}`}
+              onClick={() => begin(item, items)}
+            >
+              {current?.id === item.id && playing ? (
+                <AudioLines size={17} />
+              ) : (
+                <>
+                  <span>{i + 1}</span>
+                  <Play size={15} className="row-play" />
+                </>
+              )}
+            </button>
+            <button
+              className="track-identity"
+              onClick={() => begin(item, items)}
+            >
+              <Cover item={item} size={42} />
+              <span>
+                <strong>{item.title}</strong>
+                <small>{item.artist || "YouTube Music"}</small>
+              </span>
+            </button>
+            <span className="album-column type-label">
+              {
+                {
+                  song: "Lagu",
+                  album: "Album",
+                  artist: "Artis",
+                  playlist: "Playlist",
+                }[item.kind]
+              }
+            </span>
+            <span className="track-duration">
+              {item.duration ? time(item.duration) : "—"}
+            </span>
+            {trackMenu(item)}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  function renderCards(items: Item[], context: Item[]) {
+    return items.map((item, i) => (
+      <article className="music-card" key={`${item.id}-${i}`}>
+        <button className="cover-button" aria-label={`${item.kind === "song" ? "Putar" : "Buka"} ${item.title}`} onClick={() => begin(item, context)}>
+          <Cover item={item} size={208} />
+          <span className="cover-play"><Play size={23} fill="currentColor" /></span>
+        </button>
+        <div className="card-copy">
+          <button onClick={() => begin(item, context)}>{item.title}</button>
+          {trackMenu(item)}
+        </div>
+        <p>{item.artist || { song: "Lagu", album: "Album", artist: "Artis", playlist: "Playlist" }[item.kind]}</p>
+      </article>
+    ));
+  }
+  const isCollection = view.type === "browse";
+  return (
+    <div className={`app-shell ${state.queueOpen ? "" : "queue-closed"}`}>
+      {[0, 1].map((slot) => (
+        <audio
+          key={slot}
+          ref={(element) => {
+            slots.current[slot] = element;
+            if (slot === activeSlotRef.current) audio.current = element;
+          }}
+          data-active={slot === activeSlot}
+          preload="auto"
+          onPlaying={(event) => {
+            if (event.currentTarget === audio.current) void onPlaying();
+          }}
+          onPause={(event) => {
+            if (event.currentTarget !== audio.current) return;
+            setPlaying(false);
+            if (!intent.current) setBuffering(false);
+            const a = audio.current;
+            if (a && playID.current && playID.current !== "starting") {
+              void api("playback/tick", {
+                id: playID.current,
+                position: playbackPosition(),
+                playing: false,
+              }).catch(() => {});
+            }
+          }}
+          onLoadedMetadata={(event) => {
+            if (event.currentTarget !== audio.current) return;
+            const a = audio.current;
+            if (!a) return;
+            if (Number.isFinite(playbackDuration())) setDuration(playbackDuration());
+            const restore = resumePosition.current;
+            resumePosition.current = 0;
+            if (restore > 0 && restore < playbackDuration() - 1)
+              seekPlayback(restore);
+          }}
+          onTimeUpdate={(event) => {
+            if (event.currentTarget !== audio.current) return;
+            const a = audio.current;
+            if (!a) return;
+            const g = gapless.current;
+            if (g?.following && a.currentTime >= g.following.start) {
+              if (advanceGapless()) return;
+              // The queue changed before React's preload cleanup ran.
+              fallbackStream();
+            }
+            setPosition(playbackPosition());
+          }}
+          onEnded={(event) => {
+            if (event.currentTarget !== audio.current) return;
+            if (gapless.current?.following && advanceGapless()) return;
+            playID.current = "";
+            requestPlayback(true);
+            void next(true);
+          }}
+          onCanPlay={(event) => canPlay(event.currentTarget, slot)}
+          onWaiting={(event) => {
+            if (event.currentTarget === audio.current && intent.current)
+              setBuffering(true);
+          }}
+          onStalled={(event) => {
+            if (
+              event.currentTarget === audio.current &&
+              intent.current &&
+              event.currentTarget.readyState < 3
+            )
+              setBuffering(true);
+          }}
+          onSeeking={(event) => {
+            if (event.currentTarget === audio.current && intent.current)
+              setBuffering(true);
+          }}
+          onSeeked={(event) => {
+            if (event.currentTarget === audio.current) {
+              setBuffering(
+                intent.current && event.currentTarget.readyState < 3,
+              );
+              if (event.currentTarget.readyState >= 3)
+                canPlay(event.currentTarget, slot);
+            }
+          }}
+          onError={(event) => {
+            const media = event.currentTarget;
+            if (media !== audio.current) {
+              if (preloaded.current?.slot === slot) {
+                preloaded.current = null;
+                setPreloadedID("");
+              }
+              return;
+            }
+            const code = media.error?.code;
+            if (!sourceID.current || !code || code === 1) return;
+            if (gapless.current) { fallbackStream(`media-error:${code}`); return; }
+            playbackFailure(
+              code === 2
+                ? "Koneksi audio terputus. Mencoba memulihkan lagu yang sama."
+                : code === 3
+                  ? "Audio gagal didekode. Mencoba stream kembali."
+                  : "Format audio ini belum dapat diputar.",
+              generation.current,
+              code !== 2,
+            );
+          }}
+        />
+      ))}
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-symbol">
+            <Play size={18} fill="currentColor" />
+          </span>
+          <span>
+            Music<span className="brand-desktop">DESKTOP</span>
+          </span>
+        </div>
+        <nav aria-label="Navigasi utama">
+          {[
+            { type: "home", title: "Home", id: "FEmusic_home", icon: Home },
+            {
+              type: "explore",
+              title: "Explore",
+              id: "FEmusic_explore",
+              icon: Compass,
+            },
+            {
+              type: "library",
+              title: "Library",
+              id: "FEmusic_liked_playlists",
+              icon: Library,
+            },
+          ].map((link) => (
+            <button
+              key={link.type}
+              className={`nav-link ${view.type === link.type ? "selected" : ""}`}
+              onClick={() =>
+                navigate({
+                  type: link.type as View["type"],
+                  title: link.title,
+                  id: link.id,
+                })
+              }
+            >
+              <link.icon size={20} />
+              <span>{link.title}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-section">
+          <span>Koleksi kamu</span>
+          <IconButton
+            label="Buka Library"
+            onClick={() =>
+              navigate({
+                type: "library",
+                title: "Library",
+                id: "FEmusic_liked_playlists",
+              })
+            }
+          >
+            <ChevronRight size={16} />
+          </IconButton>
+        </div>
+        <button
+          className="collection-link"
+          onClick={() =>
+            navigate({ type: "browse", title: "Lagu yang disukai", id: "VLLM" })
+          }
+        >
+          <span className="liked-tile">
+            <Heart size={19} />
+          </span>
+          <span>
+            <strong>Lagu yang disukai</strong>
+            <small>Dari akun Google</small>
+          </span>
+        </button>
+        <div className="sidebar-spacer" />
+        <button className="nav-link" onClick={() => setSettings(true)}>
+          <Settings size={20} />
+          Pengaturan
+        </button>
+        <button
+          className="account-button"
+          onClick={() =>
+            status?.google.connected ? setSettings(true) : setLogin(true)
+          }
+        >
+          <Avatar
+            size={32}
+            radius="xl"
+            color={status?.google.connected ? "red" : "gray"}
+          >
+            {status?.google.name?.charAt(0) || <LogIn size={17} />}
+          </Avatar>
+          <span>
+            <strong>{status?.google.name || "Masuk Google"}</strong>
+            <small>
+              {status?.google.connected
+                ? "Akun terhubung"
+                : "Hubungkan musikmu"}
+            </small>
+          </span>
+          <ChevronRight size={16} />
+        </button>
+      </aside>
+      <header className="topbar">
+        <div className="topbar-search">
+        <Group gap={2}>
+          <IconButton
+            label="Kembali"
+            disabled={!back.length}
+            onClick={() => {
+              const previous = back[back.length - 1];
+              setBack((s) => s.slice(0, -1));
+              if (previous) setView(previous);
+            }}
+          >
+            <ChevronLeft size={21} />
+          </IconButton>
+        </Group>
+        <form
+          className="search-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (search.trim())
+              navigate({
+                type: "search",
+                title: "Hasil pencarian",
+                query: search.trim(),
+                kind: "",
+              });
+          }}
+        >
+          <TextInput
+            aria-label="Cari musik"
+            placeholder="Cari lagu, artis, album, playlist"
+            leftSection={<Search size={18} />}
+            rightSection={
+              search ? (
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label="Bersihkan pencarian"
+                  onClick={() => setSearch("")}
+                >
+                  <X size={16} />
+                </ActionIcon>
+              ) : null
+            }
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            radius="xl"
+            size="md"
+          />
+        </form>
+        </div>
+        <HeaderClock />
+        <div className="topbar-actions">
+          <IconButton
+            label="Muat ulang"
+            onClick={() => setReload((n) => n + 1)}
+          >
+            <RefreshCw size={18} />
+          </IconButton>
+          <IconButton
+            label={state.queueOpen ? "Tutup antrean" : "Buka antrean"}
+            active={state.queueOpen}
+            onClick={() => setState((s) => ({ ...s, queueOpen: !s.queueOpen }))}
+          >
+            <ListMusic size={20} />
+          </IconButton>
+        </div>
+      </header>
+      <main className="main-content">
+        {!online && (
+          <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md">
+            Koneksi terputus. Musik akan dicoba lagi setelah koneksi kembali
+            jika belum kamu pause.
+          </Alert>
+        )}
+        {online && serviceWarning && <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md" role="alert">{serviceWarning}</Alert>}
+        <div className="page-heading">
+          <div>
+            <h1>
+              {view.type === "home"
+                ? status?.google.connected
+                  ? `Musik untukmu`
+                  : "Temukan alunan berikutnya."
+                : view.title}
+            </h1>
+            <p>
+              {view.type === "home"
+                ? status?.google.connected
+                  ? `Selamat datang, ${status.google.name}.`
+                  : "Mulai dari yang kamu suka. Sisanya, biarkan mengalir."
+                : view.type === "search"
+                  ? `Hasil untuk “${view.query}”`
+                  : view.type === "library"
+                    ? "Semua yang kamu simpan, dalam satu tempat."
+                    : view.type === "explore"
+                      ? "Keluar sejenak dari putaran yang sama."
+                      : "Pilih lagu untuk mulai mendengarkan."}
+            </p>
+          </div>
+          {isCollection && page?.items.some((i) => i.kind === "song") && (
+            <Group gap="xs">
+            <Button
+              leftSection={<Play size={16} fill="currentColor" />}
+              onClick={() => {
+                const first = page.items.find((i) => i.kind === "song");
+                if (first) begin(first, page.items);
+              }}
+            >
+              Putar
+            </Button>
+            <Button variant="light" color="gray" leftSection={<Shuffle size={16} />}
+              onClick={() => {
+                const first = page.items.find(i => i.kind === "song");
+                if (first) begin(first, page.items, true);
+              }}>Putar acak</Button>
+            </Group>
+          )}
+        </div>
+        {view.type === "home" && !status?.google.connected && (
+          <section className="connect-banner">
+            <div className="connect-mark">
+              <Disc3 size={37} strokeWidth={1.3} />
+            </div>
+            <div>
+              <h2>Musikmu, tetap terhubung.</h2>
+              <p>
+                Masuk untuk rekomendasi personal, playlist, dan lagu yang kamu
+                sukai.
+              </p>
+            </div>
+            <Button
+              color="dark"
+              variant="white"
+              leftSection={<LogIn size={16} />}
+              onClick={() => setLogin(true)}
+            >
+              Masuk Google
+            </Button>
+          </section>
+        )}
+        {view.type === "search" && (
+          <SegmentedControl
+            className="search-filters"
+            value={view.kind || ""}
+            onChange={(kind) => setView((s) => ({ ...s, kind }))}
+            data={[
+              { label: "Semua", value: "" },
+              { label: "Lagu", value: "song" },
+              { label: "Album", value: "album" },
+              { label: "Artis", value: "artist" },
+              { label: "Playlist", value: "playlist" },
+            ]}
+          />
+        )}
+        {view.type === "library" && (
+          <Tabs
+            value={libraryTab}
+            onChange={(value) => {
+              const tab = value || "playlists";
+              setLibraryTab(tab);
+              const ids: Record<string, string> = {
+                playlists: "FEmusic_liked_playlists",
+                songs: "VLLM",
+                albums: "FEmusic_liked_albums",
+                artists: "FEmusic_library_corpus_track_artists",
+              };
+              setView((s) => ({ ...s, id: ids[tab] }));
+            }}
+          >
+            <Tabs.List>
+              <Tabs.Tab value="playlists">Playlist</Tabs.Tab>
+              <Tabs.Tab value="songs">Lagu disukai</Tabs.Tab>
+              <Tabs.Tab value="albums">Album</Tabs.Tab>
+              <Tabs.Tab value="artists">Artis</Tabs.Tab>
+            </Tabs.List>
+          </Tabs>
+        )}
+        {loading ? (
+          <div className="loading-state">
+            <Loader color="gray" size="sm" />
+            <Text c="dimmed" size="sm">
+              Mengambil musik…
+            </Text>
+            <div className="skeleton-row">
+              {[0, 1, 2, 3].map((n) => (
+                <div className="skeleton-cover" key={n} />
+              ))}
+            </div>
+          </div>
+        ) : pageError ? (
+          <div className="empty-state">
+            <AlertCircle size={36} strokeWidth={1.3} />
+            <h2>Musik belum bisa dimuat</h2>
+            <p>{pageError}</p>
+            <Button
+              variant="light"
+              color="gray"
+              leftSection={<RefreshCw size={16} />}
+              onClick={() => setReload((n) => n + 1)}
+            >
+              Coba lagi
+            </Button>
+          </div>
+        ) : view.type === "library" && !status?.google.connected ? (
+          <div className="empty-state">
+            <Library size={40} strokeWidth={1.2} />
+            <h2>Library milikmu ada di sini</h2>
+            <p>
+              Hubungkan akun Google untuk membuka koleksi yang sudah kamu
+              simpan.
+            </p>
+            <Button onClick={() => setLogin(true)}>Masuk Google</Button>
+          </div>
+        ) : page && !page.items.length ? (
+          <div className="empty-state">
+            <Search size={38} strokeWidth={1.2} />
+            <h2>
+              {view.type === "search"
+                ? "Belum menemukan yang cocok"
+                : "Belum ada musik yang ditampilkan"}
+            </h2>
+            <p>
+              {view.type === "search"
+                ? "Coba judul, nama artis, atau kategori lain."
+                : "Coba muat ulang atau cari musik lewat kolom pencarian."}
+            </p>
+            <Button
+              variant="subtle"
+              color="gray"
+              onClick={() => setReload((n) => n + 1)}
+            >
+              Muat ulang
+            </Button>
+          </div>
+        ) : page &&
+          (view.type === "search" ||
+            isCollection ||
+            (view.type === "library" && libraryTab === "songs")) ? (
+          renderRows(page.items)
+        ) : (
+          page?.shelves.map((shelf, index) => view.type === "home" ? (
+            <ShelfCarousel key={`${shelf.title}-${index}`} title={shelf.title} count={shelf.items.length}>
+              {renderCards(shelf.items, shelf.items)}
+            </ShelfCarousel>
+          ) : (
+            <section className="music-section" key={`${shelf.title}-${index}`}>
+              <div className="section-heading">
+                <h2>{shelf.title}</h2>
+                <span>{shelf.items.length} pilihan</span>
+              </div>
+              <div className="music-grid">{renderCards(shelf.items.slice(0, 12), shelf.items)}</div>
+            </section>
+          ))
+        )}
+        {page?.continuation &&
+          ["search", "browse", "library"].includes(view.type) && (
+            <Group justify="center" mt="xl">
+              <Button
+                variant="light"
+                color="gray"
+                loading={busy === "more"}
+                onClick={() =>
+                  void perform("more", async () => {
+                    const token = page.continuation!;
+                    const continuation = await api<Page>(
+                      `continue?endpoint=${view.type === "search" ? "search" : "browse"}&token=${encodeURIComponent(token)}`,
+                    );
+                    setPage((previous) =>
+                      previous?.continuation === token
+                        ? {
+                            ...previous,
+                            continuation: continuation.continuation,
+                            items: [...previous.items, ...continuation.items],
+                            shelves: [
+                              ...previous.shelves,
+                              ...continuation.shelves,
+                            ],
+                          }
+                        : previous,
+                    );
+                  })
+                }
+              >
+                Muat lebih banyak
+              </Button>
+            </Group>
+          )}
+        <footer className="content-footer">
+          YouTube Music Desktop<span>Ruang dengar pribadi.</span>
+        </footer>
+      </main>
+      {state.queueOpen && (
+        <aside className="queue-panel" aria-label="Antrean pemutaran">
+          <div className="queue-heading">
+            <h2>Antrean</h2>
+            <Badge color="gray" variant="light" size="sm">
+              {state.queue.length}
+            </Badge>
+            <IconButton
+              label="Tutup antrean"
+              onClick={() => setState((s) => ({ ...s, queueOpen: false }))}
+            >
+              <X size={17} />
+            </IconButton>
+          </div>
+          <div className="queue-scroll">
+            {current && (
+              <>
+                <div className="queue-label">Sedang diputar</div>
+                <div className="now-playing-item">
+                  <Cover item={current} size={48} />
+                  <div>
+                    <strong>{current.title}</strong>
+                    <small>{current.artist}</small>
+                  </div>
+                  {playing && <AudioLines size={18} color="var(--accent)" />}
+                </div>
+              </>
+            )}
+            <div className="queue-label">
+              <span>
+                {state.queue.length ? "Urutan pemutaran" : "Belum ada lagu"}
+              </span>
+              {state.queue.length > 0 && (
+                <button
+                  onClick={() => {
+                    requestPlayback(false);
+                    audio.current?.pause();
+                    setState((s) => ({
+                      ...s,
+                      queue: [],
+                      index: -1,
+                      position: 0,
+                    }));
+                  }}
+                >
+                  Bersihkan
+                </button>
+              )}
+            </div>
+            {!state.queue.length ? (
+              <div className="queue-empty">
+                <ListMusic size={37} strokeWidth={1.1} />
+                <p>Lagu pilihanmu akan muncul di sini.</p>
+                <span>Gunakan menu lagu untuk mengatur giliran.</span>
+              </div>
+            ) : (
+              state.queue.map((item, index) => (
+                <div
+                  className={`queue-item ${index === state.index ? "queue-active" : ""}`}
+                  key={`${item.id}-${index}`}
+                  draggable
+                  onDragStart={(e) => {
+                    dragIndex.current = index;
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setState((s) => moveQueue(s, dragIndex.current, index));
+                    dragIndex.current = -1;
+                  }}
+                >
+                  <GripVertical className="drag-handle" size={13} />
+                  <button
+                    className="queue-song"
+                    onClick={() => pickQueue(index)}
+                  >
+                    <Cover item={item} size={38} />
+                    <span>
+                      <strong>{item.title}</strong>
+                      <small>
+                        {preloadedID === item.id && index === state.index + 1
+                          ? "Siap diputar · "
+                          : ""}
+                        {item.recommended ? "Rekomendasi · " : ""}
+                        {item.artist}
+                      </small>
+                    </span>
+                  </button>
+                  {trackMenu(item, index)}
+                </div>
+              ))
+            )}
+          </div>
+          <div className="autoplay-setting">
+            <div>
+              <strong>Autoplay</strong>
+              <small>Lanjutkan dengan musik serupa</small>
+            </div>
+            <Switch
+              aria-label="Autoplay"
+              checked={state.autoplay}
+              onChange={(e) => {
+                const checked = e.currentTarget.checked;
+                setState((s) => ({ ...s, autoplay: checked }));
+              }}
+              size="sm"
+            />
+          </div>
+        </aside>
+      )}
+      <footer className="player-bar">
+        <div className="player-track">
+          <Cover item={current} size={54} />
+          <div>
+            <strong>{current?.title || "Pilih lagu pertamamu"}</strong>
+            <small>{current?.artist || "Musik siap menemani."}</small>
+          </div>
+          <IconButton
+            label={currentLiked ? "Hapus like" : "Sukai lagu"}
+            disabled={!current || !status?.google.connected || busy === "like"}
+            active={currentLiked}
+            onClick={() => {
+              if (current) void like(current);
+            }}
+          >
+            <Heart size={18} fill={currentLiked ? "currentColor" : "none"} />
+          </IconButton>
+        </div>
+        <div
+          className={`player-center ${buffering || resolving ? "is-buffering" : ""}`}
+        >
+          <div className="transport">
+            <IconButton label="Acak" active={!!state.shuffle} onClick={() => setState(s => shuffleUpcoming(s, !s.shuffle))}>
+              <Shuffle size={18} />
+            </IconButton>
+            <IconButton
+              label="Lagu sebelumnya"
+              disabled={!current || resolving}
+              onClick={previous}
+            >
+              <SkipBack size={21} fill="currentColor" />
+            </IconButton>
+            <ActionIcon
+              className="main-play"
+              aria-label={playbackRequested || playing ? "Pause" : "Putar"}
+              size={40}
+              radius="xl"
+              color="dark"
+              variant="white"
+              disabled={!current || !ready}
+              onClick={toggle}
+            >
+              {resolving || buffering ? (
+                <Loader size={18} color="dark" />
+              ) : playbackRequested || playing ? (
+                <Pause size={20} fill="currentColor" />
+              ) : (
+                <Play size={20} fill="currentColor" />
+              )}
+            </ActionIcon>
+            <IconButton
+              label="Lagu berikutnya"
+              disabled={!current || resolving}
+              onClick={() => {
+                requestPlayback(true);
+                void next();
+              }}
+            >
+              <SkipForward size={21} fill="currentColor" />
+            </IconButton>
+            <IconButton label={`Repeat: ${state.repeat || "off"}`} active={!!state.repeat && state.repeat !== "off"}
+              onClick={() => setState(s => ({ ...s, repeat: !s.repeat || s.repeat === "off" ? "all" : s.repeat === "all" ? "one" : "off" }))}>
+              {state.repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+            </IconButton>
+          </div>
+          {(buffering || resolving) && (
+            <div className="buffer-status" role="status">
+              {resolving ? "Menyiapkan audio…" : "Buffering…"}
+            </div>
+          )}
+          <div className="seek-row">
+            <span>{time(seekPreview ?? position)}</span>
+            <Slider
+              aria-label="Posisi pemutaran"
+              label={time}
+              min={0}
+              max={Math.max(duration || current?.duration || 0, 1)}
+              value={Math.min(
+                seekPreview ?? position,
+                duration || current?.duration || 1,
+              )}
+              disabled={!sourceID.current}
+              onChange={(value) => {
+                setSeekPreview(value);
+              }}
+              onChangeEnd={commitSeek}
+              size="xs"
+              color="gray"
+            />
+            <span>{time(duration || current?.duration || 0)}</span>
+          </div>
+        </div>
+        <div className="player-tools">
+          <IconButton
+            label="Informasi audio"
+            active={info}
+            disabled={!current}
+            onClick={() => setInfo(true)}
+          >
+            <Info size={18} />
+          </IconButton>
+          <IconButton
+            label={state.volume === 0 ? "Aktifkan suara" : "Bisukan"}
+            onClick={() =>
+              setState((s) => ({ ...s, volume: s.volume ? 0 : 0.7 }))
+            }
+          >
+            {state.volume ? <Volume2 size={19} /> : <VolumeX size={19} />}
+          </IconButton>
+          <Slider
+            aria-label="Volume"
+            className="volume-slider"
+            size="xs"
+            color="gray"
+            value={state.volume * 100}
+            onChange={(value) =>
+              setState((s) => ({ ...s, volume: value / 100 }))
+            }
+            label={(value) => `${Math.round(value)}%`}
+          />
+          <IconButton label="Pengaturan" onClick={() => setSettings(true)}>
+            <Settings size={18} />
+          </IconButton>
+        </div>
+        {playError && (
+          <div className="playback-error" role="alert">
+            <AlertCircle size={16} />
+            <span>{playError}</span>
+            <button
+              onClick={() => {
+                requestPlayback(true);
+                retry.current = 0;
+                setNonce((n) => n + 1);
+              }}
+            >
+              Coba lagi
+            </button>
+            <button
+              aria-label="Tutup pesan playback"
+              onClick={() => setPlayError("")}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
+      </footer>
+      <Modal
+        opened={login}
+        onClose={closeGoogleLogin}
+        title="Hubungkan akun Google"
+        centered
+        size="md"
+      >
+        <Stack gap="md">
+          <Text size="sm" c="dimmed">
+            Masuk melalui halaman Google di jendela aplikasi. Tidak perlu
+            membuka browser terpisah.
+          </Text>
+          <Alert color="gray" icon={<Info size={18} />}>
+            Setelah kamu masuk, akun akan diperiksa otomatis dan jendela login
+            ditutup. Kamu juga bisa memilih Periksa login.
+          </Alert>
+          <Button
+            leftSection={<ExternalLink size={17} />}
+            loading={busy === "google-start"}
+            onClick={() => void perform("google-start", openGoogleLogin)}
+          >
+            {loginStarted ? "Buka kembali login" : "Buka login Google"}
+          </Button>
+          <Button
+            variant="light"
+            color="gray"
+            disabled={!loginStarted}
+            leftSection={<Check size={17} />}
+            loading={busy === "google-complete"}
+            onClick={() =>
+              void perform("google-complete", () => finishGoogleLogin())
+            }
+          >
+            Periksa login
+          </Button>
+          <Text size="xs" c="dimmed">
+            Integrasi akun masih tahap pengujian. Keberhasilan login belum
+            membuktikan aktivitas mendengarkan tercatat.
+          </Text>
+        </Stack>
+      </Modal>
+      <Modal
+        opened={settings}
+        onClose={() => setSettings(false)}
+        title="Pengaturan"
+        centered
+        size="lg"
+      >
+        <Tabs defaultValue="account">
+          <Tabs.List mb="lg">
+            <Tabs.Tab value="account">Akun</Tabs.Tab>
+            <Tabs.Tab value="playback">Pemutaran</Tabs.Tab>
+            <Tabs.Tab value="scrobble">Last.fm</Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="account">
+            <Stack>
+              <Group justify="space-between">
+                <div>
+                  <Text fw={600}>Google</Text>
+                  <Text size="sm" c="dimmed">
+                    {status?.google.connected
+                      ? status.google.name
+                      : "Belum terhubung"}
+                  </Text>
+                </div>
+                <Button
+                  variant="light"
+                  color="gray"
+                  onClick={() => {
+                    setSettings(false);
+                    setLogin(true);
+                  }}
+                >
+                  {status?.google.connected ? "Ganti akun" : "Masuk"}
+                </Button>
+              </Group>
+              {status?.google.connected && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  leftSection={<LogOut size={16} />}
+                  loading={busy === "logout"}
+                  onClick={() =>
+                    void perform("logout", async () => {
+                      requestPlayback(false);
+                      audio.current?.pause();
+                      await api("google/logout", {});
+                      setState(await api<PlayerState>("state"));
+                      setPosition(0);
+                      setLikes({});
+                      await refreshStatus();
+                      setView(initialView);
+                    })
+                  }
+                >
+                  Keluar dan bersihkan antrean
+                </Button>
+              )}
+              <Divider />
+              <Text size="sm" c="dimmed">
+                Preferensi aplikasi dan koneksi Last.fm terpisah dari Google.
+                Queue disimpan di perangkat; aplikasi dibuka dalam keadaan
+                pause.
+              </Text>
+              <Alert
+                color="yellow"
+                title="Aktivitas Google"
+                icon={<Info size={17} />}
+              >
+                {status?.history.message ??
+                  "Pencatatan aktivitas akun belum diverifikasi."}
+              </Alert>
+              <Button
+                variant="subtle"
+                color="gray"
+                onClick={() => void api("quit", {})}
+              >
+                Keluar dari aplikasi
+              </Button>
+            </Stack>
+          </Tabs.Panel>
+          <Tabs.Panel value="playback">
+            <Stack>
+              <Select
+                label="Preferensi kualitas audio"
+                description="Kualitas aktual mengikuti stream yang tersedia."
+                data={[
+                  { value: "highest", label: "Tertinggi yang tersedia" },
+                  { value: "balanced", label: "Seimbang · sekitar 128 kbps" },
+                ]}
+                value={state.quality}
+                onChange={(value) =>
+                  setState((s) => ({
+                    ...s,
+                    quality: value as PlayerState["quality"],
+                  }))
+                }
+              />
+              <Switch
+                label="Autoplay"
+                description="Lanjutkan dengan rekomendasi saat antrean selesai."
+                checked={state.autoplay}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  setState((s) => ({ ...s, autoplay: checked }));
+                }}
+              />
+              <Divider />
+              <Text size="sm" c="dimmed">
+                Output mengikuti perangkat default Windows. Tombol X
+                menyembunyikan aplikasi ke tray. Startup otomatis mati. Gapless
+                masih perlu diuji.
+              </Text>
+              {status?.nativeMedia?.error && <Alert color="yellow" title="Kontrol media Windows belum tersedia">{status.nativeMedia.error}</Alert>}
+            </Stack>
+          </Tabs.Panel>
+          <Tabs.Panel value="scrobble">
+            <Stack>
+              <Group justify="space-between">
+                <div>
+                  <Text fw={600}>Last.fm</Text>
+                  <Text c="dimmed" size="sm">
+                    {status?.lastfm.connected
+                      ? `Terhubung sebagai ${status.lastfm.user}`
+                      : "Hubungkan untuk mencatat musik yang didengar."}
+                  </Text>
+                </div>
+                <Badge color={status?.lastfm.connected ? "green" : "gray"}>
+                  {status?.lastfm.connected ? "Terhubung" : "Belum terhubung"}
+                </Badge>
+              </Group>
+              {status?.lastfm.connected ? (
+                <>
+                  <Switch
+                    label="Jeda scrobbling"
+                    description="Pemutaran selama jeda tidak dikirim belakangan."
+                    checked={status.lastfm.paused}
+                    onChange={(e) => {
+                      const paused = e.currentTarget.checked;
+                      void perform("lastfm-pause", async () => {
+                        await api("lastfm/pause", { paused });
+                        await refreshStatus();
+                      });
+                    }}
+                  />
+                  <Text size="sm" c="dimmed">
+                    {status.lastfm.pending} scrobble menunggu pengiriman.
+                  </Text>
+                  {status.lastfm.error && (
+                    <Alert color="yellow">{status.lastfm.error}</Alert>
+                  )}
+                  <Button
+                    variant="subtle"
+                    color="red"
+                    loading={busy === "lastfm-disconnect"}
+                    onClick={() =>
+                      void perform("lastfm-disconnect", async () => {
+                        await api("lastfm/disconnect", {});
+                        await refreshStatus();
+                      })
+                    }
+                  >
+                    Putuskan akun dan hapus pengiriman tertunda
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {!status?.lastfm.configured && (
+                    <>
+                      <Text size="sm" c="dimmed">
+                        Untuk build pribadi ini, masukkan kredensial aplikasi
+                        dari akun API Last.fm milikmu. Shared secret disimpan
+                        terenkripsi di Windows.
+                      </Text>
+                      <TextInput
+                        label="API key Last.fm"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.currentTarget.value)}
+                        autoComplete="off"
+                      />
+                      <PasswordInput
+                        label="Shared secret"
+                        value={apiSecret}
+                        onChange={(e) => setApiSecret(e.currentTarget.value)}
+                        autoComplete="new-password"
+                      />
+                      <Button
+                        variant="light"
+                        color="gray"
+                        disabled={!apiKey || !apiSecret}
+                        loading={busy === "lastfm-config"}
+                        onClick={() =>
+                          void perform("lastfm-config", async () => {
+                            await api("lastfm/configure", {
+                              key: apiKey,
+                              secret: apiSecret,
+                            });
+                            setApiKey("");
+                            setApiSecret("");
+                            await refreshStatus();
+                          })
+                        }
+                      >
+                        Simpan kredensial
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    disabled={!status?.lastfm.configured}
+                    leftSection={<ExternalLink size={17} />}
+                    loading={busy === "lastfm-start"}
+                    onClick={() =>
+                      void perform("lastfm-start", async () => {
+                        await api("lastfm/start", {});
+                      })
+                    }
+                  >
+                    Hubungkan Last.fm
+                  </Button>
+                  <Button
+                    variant="light"
+                    color="gray"
+                    disabled={!status?.lastfm.configured}
+                    loading={busy === "lastfm-complete"}
+                    onClick={() =>
+                      void perform("lastfm-complete", async () => {
+                        await api("lastfm/complete", {});
+                        await refreshStatus();
+                      })
+                    }
+                  >
+                    Saya sudah memberi izin
+                  </Button>
+                </>
+              )}
+              <Text size="xs" c="dimmed">
+                Scrobble berdasarkan waktu yang benar-benar didengar. Seek tidak
+                menambah waktu dengar.
+              </Text>
+            </Stack>
+          </Tabs.Panel>
+        </Tabs>
+      </Modal>
+      <Modal
+        opened={info}
+        onClose={() => setInfo(false)}
+        title="Informasi audio"
+        centered
+        size="sm"
+      >
+        <Stack>
+          <Text fw={600}>{current?.title}</Text>
+          {stream ? (
+            <>
+              <div className="audio-detail">
+                <span>Format</span>
+                <strong>{stream.mime}</strong>
+              </div>
+              <div className="audio-detail">
+                <span>Bitrate</span>
+                <strong>{Math.round(stream.bitrate / 1000)} kbps</strong>
+              </div>
+              <div className="audio-detail">
+                <span>Sample rate</span>
+                <strong>{stream.sampleRate || "Tidak tersedia"} Hz</strong>
+              </div>
+              <div className="audio-detail">
+                <span>Channel</span>
+                <strong>{stream.channels || "Tidak tersedia"}</strong>
+              </div>
+            </>
+          ) : (
+            <Text size="sm" c="dimmed">
+              Informasi tersedia setelah stream berhasil dimuat.
+            </Text>
+          )}
+        </Stack>
+      </Modal>
+      <Modal
+        opened={!!playlistTarget}
+        onClose={() => setPlaylistTarget(null)}
+        title="Tambahkan ke playlist"
+        centered
+      >
+        <Stack>
+          <Text size="sm" c="dimmed">
+            {playlistTarget?.title}
+          </Text>
+          <Select
+            label="Playlist akun Google"
+            placeholder={
+              busy === "playlists" ? "Memuat playlist…" : "Pilih playlist"
+            }
+            searchable
+            data={playlists.map((p) => ({
+              value: p.playlistId || p.browseId || p.id,
+              label: p.title,
+            }))}
+            value={playlistID}
+            onChange={setPlaylistID}
+          />
+          <Button
+            disabled={!playlistID || !playlistTarget}
+            loading={busy === "playlist-add"}
+            onClick={() =>
+              void perform("playlist-add", async () => {
+                await api("playlist/add", {
+                  playlistId: playlistID,
+                  videoId: playlistTarget?.id,
+                });
+                setPlaylistTarget(null);
+                notifications.show({
+                  message: "Lagu ditambahkan ke playlist",
+                  color: "green",
+                });
+              })
+            }
+          >
+            Tambahkan
+          </Button>
+        </Stack>
+      </Modal>
+    </div>
+  );
+}
+
+
