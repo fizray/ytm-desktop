@@ -69,6 +69,7 @@ import { LyricsPanel } from "./LyricsPanel";
 import { playerText } from "./PlayerFeatures";
 import { ReplayView, aggregateReplay } from "./Replay";
 import type { Period } from "./Replay";
+import { ramp, type Fade } from "./Crossfade";
 import type { ListeningEvent } from "./types";
 import { addQueue, moveQueue, removeQueue, replaceQueue, time, nextQueueIndex, shuffleUpcoming, selectRecommendations } from "./queue";
 import { defaults } from "./types";
@@ -202,6 +203,8 @@ export default function App() {
   const preloadAbort = useRef<AbortController | null>(null);
   const gapless = useRef<GaplessStream | null>(null);
   const gaplessHandoff = useRef(false);
+  const fade = useRef<Fade|null>(null);
+  const crossfadePending = useRef("");
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const radioRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const radioGeneration = useRef(0);
@@ -259,6 +262,8 @@ export default function App() {
     gapless.current = null;
     gaplessHandoff.current = false;
   }
+  function cancelFade(){const f=fade.current;if(!f)return;f.cancel();f.from.volume=latest.current.volume;f.to.pause();f.to.volume=latest.current.volume;fade.current=null;}
+  function startCrossfade(){const p=preloaded.current,duration=features.crossfadeSeconds;if(!duration||!p||p.id!==following?.id||p.quality!==state.quality)return false;const from=audio.current,to=slots.current[p.slot];if(!from||!to||to.readyState<3||!Number.isFinite(from.duration)||from.duration-from.currentTime>duration+.15)return false;cancelFade();to.currentTime=0;to.volume=0;const generationAtStart=generation.current;const f:Fade={from,to,started:performance.now(),duration:duration*1000,fromVolume:latest.current.volume,toVolume:latest.current.volume,cancel:()=>{}};let frame=0;const step=(now:number)=>{if(fade.current!==f||generationAtStart!==generation.current||!intent.current)return;if(ramp(f,now)){fade.current=null;const endedID=playID.current;const endedPosition=from.currentTime;if(endedID&&endedID!=="starting")endReport.current=api("playback/tick",{id:endedID,position:endedPosition,playing:false}).then(()=>{}).catch(()=>{});audio.current=to;from.pause();from.volume=latest.current.volume;to.volume=latest.current.volume;activeSlotRef.current=p.slot;setActiveSlot(p.slot);sourceID.current=p.id;playID.current="";crossfadePending.current=p.id;preloaded.current=null;setPreloadedID("");setStream(p.info);setDuration(p.info.duration);setState(s=>({...s,index:nextQueueIndex(s,true),position:0}));positionRef.current=0;setPosition(0);return}frame=requestAnimationFrame(step)};f.cancel=()=>cancelAnimationFrame(frame);fade.current=f;void to.play().catch(()=>{cancelFade()});frame=requestAnimationFrame(step);return true;}
   function fallbackStream(reason = "queue-changed", restorePosition?: number) {
     const g = gapless.current;
     if (!g || g.media !== audio.current) return;
@@ -505,10 +510,13 @@ export default function App() {
     return () => controller.abort();
   }, [view, reload, status?.google.connected]);
   useEffect(() => {
+    if (fade.current) cancelFade();
     if (audio.current) audio.current.volume = state.volume;
+    if (preloaded.current) { const spare=slots.current[preloaded.current.slot]; if(spare)spare.volume=state.volume; }
   }, [state.volume]);
 
   function begin(item: Item, context: Item[], mix = false) {
+    cancelFade();
     if (item.kind !== "song") {
       navigate({
         type: "browse",
@@ -534,6 +542,7 @@ export default function App() {
     setNonce((n) => n + 1);
   }
   function pickQueue(index: number) {
+    cancelFade();
     radioGeneration.current++;
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     requestPlayback(true);
@@ -598,6 +607,7 @@ export default function App() {
     else playPlayback();
   }
   function pausePlayback() {
+    cancelFade();
     requestPlayback(false);
     radioGeneration.current++;
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
@@ -737,7 +747,7 @@ export default function App() {
       setStream(info);
       setDuration(info.duration || selected.duration);
       setResolving(false);
-      if (GaplessStream.supported(info)) {
+      if (GaplessStream.supported(info) && features.crossfadeSeconds===0) {
         delete target.dataset.gaplessFallback;
         gapless.current = new GaplessStream(target, selected.id, info, fallbackStream);
         target.src = gapless.current.url;
@@ -865,7 +875,7 @@ export default function App() {
       .then((info) => {
         if (controller.signal.aborted || slot === activeSlotRef.current) return;
         const g = gapless.current;
-        if (g?.canAppend(info)) {
+        if (g?.canAppend(info) && features.crossfadeSeconds===0) {
           // Manual Next can reuse the resolved ticket even while the bounded
           // continuous buffer is still finishing the current track.
           preloaded.current = { id: following.id, quality: state.quality, info, slot, created: Date.now() };
@@ -913,6 +923,7 @@ export default function App() {
         .catch((e) => handlePlayRejection(e, generation.current));
   }
   function commitSeek(value: number) {
+    cancelFade();
     setSeekPreview(null);
     setPosition(value);
     positionRef.current = value;
@@ -949,6 +960,7 @@ export default function App() {
       fail(e);
     }
   }
+  useEffect(()=>{if(crossfadePending.current&&current?.id===crossfadePending.current){crossfadePending.current="";void onPlaying()}},[current?.id]);
   useEffect(() => {
     const timer = setInterval(() => {
       const a = audio.current;
@@ -1070,6 +1082,13 @@ export default function App() {
     });
   }
   function trackMenu(item: Item, index?: number) {
+    const playlistItems = page?.items ?? [];
+    const occurrence = item.setVideoId ? playlistItems.findIndex(x => x.setVideoId === item.setVideoId) : -1;
+    const playlistContext = view.id?.startsWith("VL") && view.id !== "VLLM" && !!item.setVideoId && occurrence >= 0;
+    const reorder = (beforeSetVideoId: string) => void perform("playlist-reorder", async () => {
+      await api("playlist/reorder", { playlistId: view.id, setVideoId: item.setVideoId, beforeSetVideoId });
+      setReload(n => n + 1);
+    });
     return (
       <Menu position="bottom-end" withinPortal>
         <Menu.Target>
@@ -1139,6 +1158,7 @@ export default function App() {
                     Hapus dari playlist
                   </Menu.Item>
                 )}
+              {playlistContext && <><Menu.Divider/><Menu.Item leftSection={<ArrowUp size={16}/>} disabled={occurrence===0||!status?.google.connected} onClick={()=>reorder(playlistItems[occurrence-1].setVideoId!)}>Pindah ke atas di playlist</Menu.Item><Menu.Item leftSection={<ArrowDown size={16}/>} disabled={occurrence===playlistItems.length-1||!status?.google.connected} onClick={()=>reorder(playlistItems[occurrence+2]?.setVideoId||"")}>Pindah ke bawah di playlist</Menu.Item></>}
             </>
           )}
           {index !== undefined && (
@@ -1288,6 +1308,7 @@ export default function App() {
             if (event.currentTarget !== audio.current) return;
             const a = audio.current;
             if (!a) return;
+            if(features.crossfadeSeconds>0&&startCrossfade())return;
             const g = gapless.current;
             if (g?.following && a.currentTime >= g.following.start) {
               if (advanceGapless()) return;
@@ -1524,7 +1545,7 @@ export default function App() {
         </div>
       </header>
       <main className="main-content">
-        {current&&features.playerMode==="full"&&<section className="full-player-stage" aria-label="Pemutar penuh"><div className="full-art"><Cover item={current} size={280}/></div><div className="full-copy"><Text size="sm" c="dimmed">SEDANG DIPUTAR</Text><h2>{current.title}</h2><p>{current.artist}</p><Group><Button variant="light" onClick={()=>setCoverDetails(!coverDetails)}>Detail cover</Button><Button variant="light" onClick={toggleFullscreen}>Layar penuh</Button></Group>{coverDetails&&<Text size="sm" c="dimmed">{current.album||"Album tidak tersedia"}</Text>}<Button variant="subtle" onClick={()=>setLyricsOpen(true)}>Lihat lirik</Button></div></section>}
+        {current&&features.playerMode==="full"&&<section className="full-player-stage" aria-label="Pemutar penuh"><div className="full-art"><Cover item={current} size={280}/></div><div className="full-copy"><Text size="sm" c="dimmed">SEDANG DIPUTAR</Text><h2>{current.title}</h2><p>{current.artist}</p><Group><Button variant="light" onClick={()=>setCoverDetails(!coverDetails)}>Detail cover</Button><Button variant="light" onClick={toggleFullscreen}>Layar penuh</Button></Group>{coverDetails&&<Text size="sm" c="dimmed">{current.album||"Album tidak tersedia"}</Text>}</div><Tabs defaultValue="next" className="full-player-tabs"><Tabs.List><Tabs.Tab value="next">Up next</Tabs.Tab><Tabs.Tab value="lyrics">Lirik</Tabs.Tab></Tabs.List><Tabs.Panel value="next"><div className="full-up-next">{state.queue.slice(state.index+1).length?state.queue.slice(state.index+1).map((item,i)=><button key={`${item.id}-${i}`} onClick={()=>pickQueue(state.index+1+i)}><Cover item={item} size={42}/><span><strong>{item.title}</strong><small>{item.artist}</small></span></button>):<Text size="sm" c="dimmed">Tidak ada lagu berikutnya.</Text>}</div></Tabs.Panel><Tabs.Panel value="lyrics"><LyricsPanel item={current} position={position} seek={seekPlayback}/></Tabs.Panel></Tabs></section>}
         {!online && (
           <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md">
             Koneksi terputus. Musik akan dicoba lagi setelah koneksi kembali
@@ -2140,6 +2161,8 @@ export default function App() {
             <Stack>
               <Select label="Mode player" data={[{value:"full",label:"Penuh"},{value:"compact",label:"Ringkas"}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
               <Switch label="Kurangi animasi" checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
+              <Text size="sm">Crossfade · {features.crossfadeSeconds}s</Text>
+              <Slider min={0} max={12} step={1} value={features.crossfadeSeconds} aria-label="Durasi crossfade" label={v=>`${v}s`} onChange={v=>{if(v>0&&gapless.current)fallbackStream("crossfade-enabled");updateFeatures({crossfadeSeconds:v})}}/>
               <Select label="Tema" data={[{value:"system",label:"Sistem"},{value:"light",label:"Terang"},{value:"dark",label:"Gelap"}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
               <Select
                 label="Preferensi kualitas audio"
@@ -2330,6 +2353,7 @@ export default function App() {
                 <span>Channel</span>
                 <strong>{stream.channels || "Tidak tersedia"}</strong>
               </div>
+              <div className="audio-detail"><span>Output</span><strong>Shared WebView · format output tidak diekspos</strong></div>
             </>
           ) : (
             <Text size="sm" c="dimmed">
@@ -2385,6 +2409,3 @@ export default function App() {
     </div>
   );
 }
-
-
-
