@@ -12,10 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"ytmusic-desktop/internal/auth"
+	"ytmusic-desktop/internal/lyrics"
 	"ytmusic-desktop/internal/model"
 	"ytmusic-desktop/internal/music"
 	"ytmusic-desktop/internal/scrobble"
@@ -24,18 +26,54 @@ import (
 )
 
 type Backend struct {
-	Store       *store.Store
-	Music       *music.Client
-	Resolver    *music.Resolver
-	Browser     *auth.Browser
-	LastFM      *scrobble.Manager
-	History     *music.History
-	mu          sync.Mutex
-	play        *playSession
-	authMu      sync.Mutex
-	Quit        func()
-	NativeMedia *winmedia.Bridge
+	Store        *store.Store
+	Music        *music.Client
+	Resolver     *music.Resolver
+	Browser      *auth.Browser
+	LastFM       *scrobble.Manager
+	History      *music.History
+	LocalHistory *store.ListeningHistoryStore
+	Features     Features
+	Lyrics       *lyrics.Service
+	mu           sync.Mutex
+	play         *playSession
+	authMu       sync.Mutex
+	Quit         func()
+	NativeMedia  *winmedia.Bridge
 }
+
+func musicText(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		if t, ok := x["text"].(map[string]any); ok {
+			if s, ok := t["simpleText"].(string); ok {
+				return s
+			}
+			if runs, ok := t["runs"].([]any); ok {
+				var b strings.Builder
+				for _, v := range runs {
+					if m, ok := v.(map[string]any); ok {
+						b.WriteString(fmt.Sprint(m["text"]))
+					}
+				}
+				return b.String()
+			}
+		}
+		for _, child := range x {
+			if s := musicText(child); s != "" {
+				return s
+			}
+		}
+	case []any:
+		for _, child := range x {
+			if s := musicText(child); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
 type playSession struct {
 	ID        string
 	Track     model.Item
@@ -60,7 +98,52 @@ func New(dir string) (*Backend, error) {
 	} else if !os.IsNotExist(e) {
 		return nil, errors.New("Sesi tersimpan tidak dapat dibuka dengan akun Windows ini")
 	}
-	return &Backend{Store: s, Music: c, Resolver: music.NewResolver(c), Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), History: music.NewHistory(c)}, nil
+	resolver := music.NewResolver(c)
+	cache, e := music.NewDiskCache(s.Dir+string(os.PathSeparator)+"cache-audio", 512<<20)
+	if e != nil {
+		return nil, e
+	}
+	resolver.SetDiskCache(cache)
+	local, e := store.OpenListeningHistory(s.Dir + string(os.PathSeparator) + "listening-history.json")
+	if e != nil {
+		return nil, e
+	}
+	features := DefaultFeatures()
+	if e := s.Read("features.json", &features); e != nil && !os.IsNotExist(e) {
+		return nil, e
+	}
+	if e := features.Validate(); e != nil {
+		return nil, e
+	}
+	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) {
+		raw, e := c.Request(ctx, "next", map[string]any{"videoId": t.ID, "isAudioOnly": true})
+		if e != nil {
+			return "", e
+		}
+		found := ""
+		var walk func(any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case map[string]any:
+				if d, ok := x["musicDescriptionShelfRenderer"]; ok && found == "" {
+					found = musicText(d)
+				}
+				for _, child := range x {
+					walk(child)
+				}
+			case []any:
+				for _, child := range x {
+					walk(child)
+				}
+			}
+		}
+		walk(raw)
+		if found == "" {
+			return "", errors.New("YouTube Music plain lyrics unavailable")
+		}
+		return found, nil
+	}}}, lyrics.Config{Priority: []string{"lrclib", "youtube-music"}})
+	return &Backend{Store: s, Music: c, Resolver: resolver, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -106,6 +189,98 @@ func openURL(raw string) error {
 }
 func (b *Backend) Handler(assets http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		title := r.URL.Query().Get("title")
+		artist := r.URL.Query().Get("artist")
+		album := r.URL.Query().Get("album")
+		duration, _ := strconv.Atoi(r.URL.Query().Get("duration"))
+		if len(title) > 500 || len(artist) > 500 || len(album) > 500 || duration < 0 || duration > 86400 {
+			failure(w, 400, errors.New("Metadata lagu tidak valid"))
+			return
+		}
+		selected := r.URL.Query().Get("provider")
+		doc, statuses, e := b.Lyrics.Lookup(r.Context(), lyrics.Track{ID: id, Title: title, Artist: artist, Album: album, Duration: time.Duration(duration) * time.Second}, selected)
+		if e != nil {
+			w.WriteHeader(502)
+			jsonOut(w, map[string]any{"document": nil, "statuses": statuses, "error": "Lirik tidak tersedia"})
+			return
+		}
+		jsonOut(w, map[string]any{"document": doc, "statuses": statuses})
+	})
+	mux.HandleFunc("GET /api/preferences", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, b.Features) })
+	mux.HandleFunc("PUT /api/preferences", func(w http.ResponseWriter, r *http.Request) {
+		var v Features
+		if decode(r, &v) != nil || v.Validate() != nil {
+			failure(w, 400, errors.New("Pengaturan tidak valid"))
+			return
+		}
+		if e := b.Store.Write("features.json", v); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		b.Features = v
+		jsonOut(w, v)
+	})
+	mux.HandleFunc("GET /api/cache", func(w http.ResponseWriter, r *http.Request) {
+		used, max, e := b.Resolver.DiskCacheUsage()
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, map[string]int64{"usedBytes": used, "maxBytes": max})
+	})
+	mux.HandleFunc("DELETE /api/cache", func(w http.ResponseWriter, r *http.Request) {
+		if e := b.Resolver.ClearDiskCache(); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/listening", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, b.LocalHistory.Snapshot()) })
+	mux.HandleFunc("GET /api/backup", func(w http.ResponseWriter, r *http.Request) {
+		state, e := b.Store.State()
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		history, e := b.LocalHistory.Export()
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history)})
+	})
+	mux.HandleFunc("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Version          int             `json:"version"`
+			State            model.State     `json:"state"`
+			ListeningHistory json.RawMessage `json:"listeningHistory"`
+		}
+		if decode(r, &v) != nil || v.Version != 1 || store.ValidateState(v.State) != nil || len(v.ListeningHistory) == 0 {
+			failure(w, 400, errors.New("Berkas backup tidak valid"))
+			return
+		}
+			validationDir,e:=os.MkdirTemp("","ytmusic-backup-validation-");if e!=nil{failure(w,500,e);return};defer os.RemoveAll(validationDir)
+			tmp, e := store.OpenListeningHistory(validationDir + string(os.PathSeparator) + "history.json")
+		if e != nil {
+			failure(w, 500, e)
+			return
+		}
+		if e = tmp.Import(v.ListeningHistory); e != nil {
+			failure(w, 400, e)
+			return
+		}
+		if e = b.LocalHistory.Import(v.ListeningHistory); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		if e = b.Store.Write("state.json", v.State); e != nil {
+			failure(w, 500, e)
+			return
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /api/native-media", func(w http.ResponseWriter, r *http.Request) {
 		var s winmedia.State
 		if decode(r, &s) != nil || len(s.Title) > 1000 || len(s.Artist) > 1000 {
@@ -580,6 +755,12 @@ func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Unlock()
 	b.History.Tick(v.ID, v.Position, delta, v.Playing)
+	if delta > 0 {
+		if e := b.LocalHistory.Record(store.ListeningEvent{SessionID: p.ID, TrackID: p.Track.ID, Title: p.Track.Title, Artist: p.Track.Artist, Album: p.Track.Album, StartedAt: time.Unix(p.Timestamp, 0).UTC(), DurationSeconds: int64(p.Listened)}); e != nil {
+			failure(w, 500, e)
+			return
+		}
+	}
 	jsonOut(w, map[string]bool{"ok": true})
 }
 func ListenedDelta(elapsed, advanced float64, playing bool) float64 {

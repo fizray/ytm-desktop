@@ -25,6 +25,7 @@ type Stream struct {
 	Channels   int     `json:"channels"`
 	Duration   float64 `json:"duration"`
 	remote     string
+	cacheID    string
 	userAgent  string
 	length     int64
 	expires    time.Time
@@ -41,6 +42,24 @@ type Resolver struct {
 }
 
 func (r *Resolver) SetDiskCache(cache *DiskCache) { r.mu.Lock(); r.diskCache = cache; r.mu.Unlock() }
+func (r *Resolver) DiskCacheUsage() (int64, int64, error) {
+	r.mu.Lock()
+	c := r.diskCache
+	r.mu.Unlock()
+	if c == nil {
+		return 0, 0, nil
+	}
+	return c.Usage()
+}
+func (r *Resolver) ClearDiskCache() error {
+	r.mu.Lock()
+	c := r.diskCache
+	r.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	return c.Clear()
+}
 
 type sessionTransport struct{ session func() Session }
 
@@ -96,7 +115,7 @@ func (r *Resolver) Resolve(ctx context.Context, id, quality string) (Stream, err
 			if !valid {
 				break
 			}
-			_, e = r.readChunk(ctx, Stream{remote: remote, length: f.ContentLength, userAgent: mediaUserAgent}, offset, offset+1023)
+			_, e = r.readChunk(ctx, Stream{remote: remote, cacheID: id + "|" + strconv.Itoa(f.ItagNo), length: f.ContentLength, userAgent: mediaUserAgent}, offset, offset+1023)
 			valid = e == nil
 		}
 		if !valid {
@@ -110,7 +129,7 @@ func (r *Resolver) Resolve(ctx context.Context, id, quality string) (Stream, err
 		r.mu.Lock()
 		base := r.audioBase
 		r.mu.Unlock()
-		s := Stream{URL: base + "/api/audio/" + token, Mime: f.MimeType, Bitrate: f.Bitrate, SampleRate: f.AudioSampleRate, Channels: f.AudioChannels, Duration: v.Duration.Seconds(), remote: remote, userAgent: mediaUserAgent, length: f.ContentLength, expires: time.Now().Add(45 * time.Minute)}
+		s := Stream{URL: base + "/api/audio/" + token, Mime: f.MimeType, Bitrate: f.Bitrate, SampleRate: f.AudioSampleRate, Channels: f.AudioChannels, Duration: v.Duration.Seconds(), remote: remote, cacheID: id + "|" + strconv.Itoa(f.ItagNo), userAgent: mediaUserAgent, length: f.ContentLength, expires: time.Now().Add(45 * time.Minute)}
 		r.cacheStream(token, s)
 		return s, nil
 	}
@@ -217,7 +236,10 @@ func (r *Resolver) readChunk(ctx context.Context, s Stream, start, end int64) ([
 	r.mu.Lock()
 	cache := r.diskCache
 	r.mu.Unlock()
-	cacheKey := s.remote + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
+	cacheKey := s.cacheID + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
+	if s.cacheID == "" {
+		cacheKey = s.remote + "|" + strconv.FormatInt(s.length, 10) + "|" + s.Mime
+	}
 	if cache != nil {
 		if data, ok := cache.Get(cacheKey, start, int(end-start+1)); ok {
 			return data, nil
