@@ -55,6 +55,7 @@ type Backend struct {
 	authMu        sync.Mutex
 	Quit          func()
 	NativeMedia   *winmedia.Bridge
+	NativeAudio   nativeAudioController
 }
 
 func musicText(v any) string {
@@ -747,6 +748,34 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		jsonOut(w, s)
 	})
+	mux.HandleFunc("POST /api/native-audio/start", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			ID      string `json:"id"`
+			Quality string `json:"quality"`
+		}
+		if decode(r, &v) != nil || !validVideo(v.ID) {
+			failure(w, 400, errors.New("Lagu tidak valid"))
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), nativeAudioRequestTimeout())
+		defer cancel()
+		stream, err := b.Resolver.Resolve(ctx, v.ID, v.Quality)
+		if err == nil {
+			err = b.NativeAudio.start(stream.URL)
+		}
+		if err != nil {
+			failure(w, 502, err)
+			return
+		}
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
+	mux.HandleFunc("POST /api/native-audio/stop", func(w http.ResponseWriter, r *http.Request) {
+		b.NativeAudio.stop()
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
+	mux.HandleFunc("GET /api/native-audio/status", func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
 	mux.HandleFunc("GET /api/audio/", b.Resolver.ServeAudio)
 	mux.HandleFunc("HEAD /api/audio/", b.Resolver.ServeAudio)
 	mux.HandleFunc("POST /api/lastfm/configure", func(w http.ResponseWriter, r *http.Request) {
@@ -811,6 +840,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/playback/start", b.startPlayback)
 	mux.HandleFunc("POST /api/playback/tick", b.tickPlayback)
 	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
+		b.NativeAudio.stop()
 		jsonOut(w, map[string]bool{"ok": true})
 		if b.Quit != nil {
 			go b.Quit()
