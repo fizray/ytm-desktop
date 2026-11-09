@@ -169,6 +169,8 @@ func parseItem(v any, responsive bool) model.Item {
 	}
 	if item.Kind != "song" {
 		item.Artist = text(subtitleNode)
+	} else {
+		item.PinnedToListenAgain = ParseListenAgainPin(m["menu"])
 	}
 	for _, p := range strings.Split(strings.ReplaceAll(text(subtitleNode), " · ", " • "), " • ") {
 		if n := duration(p); n > 0 {

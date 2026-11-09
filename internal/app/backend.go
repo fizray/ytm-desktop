@@ -222,6 +222,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		_, _ = w.Write(data)
 	})
 	b.registerCatalog(mux)
+	b.registerListenAgainPins(mux)
 	b.registerIntegrationRoutes(mux)
 	b.registerLyricsRoutes(mux)
 	b.registerArtworkRoutes(mux)
