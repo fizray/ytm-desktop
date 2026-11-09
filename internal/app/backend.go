@@ -761,7 +761,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		defer cancel()
 		stream, err := b.Resolver.Resolve(ctx, v.ID, v.Quality)
 		if err == nil {
-			err = b.NativeAudio.start(stream.URL)
+			err = b.NativeAudio.start(stream.URL, stream.Duration)
 		}
 		if err != nil {
 			failure(w, 502, err)
@@ -771,6 +771,48 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	})
 	mux.HandleFunc("POST /api/native-audio/stop", func(w http.ResponseWriter, r *http.Request) {
 		b.NativeAudio.stop()
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
+	mux.HandleFunc("POST /api/native-audio/pause", func(w http.ResponseWriter, r *http.Request) {
+		if err := b.NativeAudio.pause(); err != nil {
+			failure(w, 409, err)
+			return
+		}
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
+	mux.HandleFunc("POST /api/native-audio/resume", func(w http.ResponseWriter, r *http.Request) {
+		if err := b.NativeAudio.resume(); err != nil {
+			failure(w, 409, err)
+			return
+		}
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
+	mux.HandleFunc("POST /api/native-audio/seek", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Position float64 `json:"position"`
+		}
+		if decode(r, &v) != nil {
+			failure(w, 400, errors.New("Posisi seek tidak valid"))
+			return
+		}
+		if err := b.NativeAudio.seek(v.Position); err != nil {
+			failure(w, 409, err)
+			return
+		}
+		jsonOut(w, b.NativeAudio.snapshot())
+	})
+	mux.HandleFunc("POST /api/native-audio/volume", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Volume float64 `json:"volume"`
+		}
+		if decode(r, &v) != nil {
+			failure(w, 400, errors.New("Volume tidak valid"))
+			return
+		}
+		if err := b.NativeAudio.setVolume(v.Volume); err != nil {
+			failure(w, 400, err)
+			return
+		}
 		jsonOut(w, b.NativeAudio.snapshot())
 	})
 	mux.HandleFunc("GET /api/native-audio/status", func(w http.ResponseWriter, r *http.Request) {

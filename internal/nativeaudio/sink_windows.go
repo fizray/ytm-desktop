@@ -40,9 +40,15 @@ var (
 	coCreate       = syscall.NewLazyDLL("ole32.dll").NewProc("CoCreateInstance")
 )
 
-// DrainExclusive reads little-endian PCM16 stereo at 48 kHz from r,
-// submits each full WASAPI buffer, and closes the stream on EOF.
-func DrainExclusive(r io.Reader) (frames uint64, err error) {
+func DrainExclusive(r io.Reader) (uint64, error) {
+	return DrainExclusiveWithGain(r, nil, nil, 1, false)
+}
+
+func DrainExclusiveControlled(r io.Reader, controls <-chan Control, onFrames func(uint64)) (frames uint64, err error) {
+	return DrainExclusiveWithGain(r, controls, onFrames, 1, false)
+}
+
+func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(uint64), initialGain float64, initiallyPaused bool) (frames uint64, err error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	hr, _, _ := coInitializeEx.Call(0, 0)
@@ -87,6 +93,12 @@ func DrainExclusive(r io.Reader) (frames uint64, err error) {
 	if err = comCall(client, 10); err != nil {
 		return 0, fmt.Errorf("IAudioClient.Start: %w", err)
 	}
+	paused := initiallyPaused
+	if paused {
+		if err = comCall(client, 11); err != nil {
+			return 0, fmt.Errorf("IAudioClient.Stop for initial pause: %w", err)
+		}
+	}
 	defer func() {
 		stopErr := comCall(client, 11)
 		if err == nil && stopErr != nil {
@@ -94,9 +106,97 @@ func DrainExclusive(r io.Reader) (frames uint64, err error) {
 		}
 	}()
 
-	block := make([]byte, int(bufferFrames)*int(wf.BlockAlign))
+	blockSize := int(bufferFrames) * int(wf.BlockAlign)
+	type readResult struct {
+		block []byte
+		n     int
+		err   error
+	}
+	reads := make(chan readResult, 1)
+	go func() {
+		for {
+			block := make([]byte, blockSize)
+			n, readErr := io.ReadFull(r, block)
+			reads <- readResult{block: block, n: n, err: readErr}
+			if readErr != nil {
+				return
+			}
+		}
+	}()
+	gain := initialGain
+	readResultValue := func() (readResult, error) {
+		for {
+			if controls == nil {
+				value := <-reads
+				return value, nil
+			}
+			select {
+			case value := <-reads:
+				return value, nil
+			case control := <-controls:
+				var controlErr error
+				switch control.Kind {
+				case Pause:
+					if !paused {
+						controlErr = comCall(client, 11)
+						paused = controlErr == nil
+					}
+				case Resume:
+					if paused {
+						controlErr = comCall(client, 10)
+						paused = controlErr != nil
+					}
+				case SetVolume:
+					if control.Value < 0 || control.Value > 1 {
+						controlErr = errors.New("volume must be between 0 and 1")
+					} else {
+						gain = control.Value
+					}
+				case Abort:
+					if control.Ack != nil {
+						control.Ack <- nil
+					}
+					return readResult{}, io.ErrClosedPipe
+				default:
+					controlErr = errors.New("unknown native audio control")
+				}
+				if control.Ack != nil {
+					control.Ack <- controlErr
+				}
+				for paused {
+					control := <-controls
+					switch control.Kind {
+					case Resume:
+						controlErr = comCall(client, 10)
+						paused = controlErr != nil
+					case SetVolume:
+						if control.Value < 0 || control.Value > 1 {
+							controlErr = errors.New("volume must be between 0 and 1")
+						} else {
+							gain = control.Value
+						}
+					case Abort:
+						if control.Ack != nil {
+							control.Ack <- nil
+						}
+						return readResult{}, io.ErrClosedPipe
+					default:
+						controlErr = errors.New("audio is paused; resume or stop first")
+					}
+					if control.Ack != nil {
+						control.Ack <- controlErr
+					}
+				}
+			}
+		}
+	}
 	for {
-		n, readErr := io.ReadFull(r, block)
+		value, readErr := readResultValue()
+		if readErr != nil {
+			return frames, readErr
+		}
+		block, n := value.block, value.n
+		readErr = value.err
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
 			return frames, readErr
 		}
@@ -110,6 +210,7 @@ func DrainExclusive(r io.Reader) (frames uint64, err error) {
 		if got < bufferFrames {
 			clear(block[int(got)*int(wf.BlockAlign):])
 		}
+		ScalePCM16Stereo(block, gain)
 		var data uintptr
 		if err = comCall(render, 3, uintptr(bufferFrames), uintptr(unsafe.Pointer(&data))); err != nil {
 			return frames, fmt.Errorf("IAudioRenderClient.GetBuffer: %w", err)
@@ -119,10 +220,84 @@ func DrainExclusive(r io.Reader) (frames uint64, err error) {
 			return frames, fmt.Errorf("IAudioRenderClient.ReleaseBuffer: %w", err)
 		}
 		frames += uint64(got)
+		if onFrames != nil {
+			onFrames(frames)
+		}
 		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
 			return frames, nil
 		}
-		time.Sleep(time.Duration(bufferFrames) * time.Second / time.Duration(wf.SamplesPerSec))
+		remaining := time.Duration(bufferFrames) * time.Second / time.Duration(wf.SamplesPerSec)
+		for remaining > 0 {
+			started := time.Now()
+			timer := time.NewTimer(remaining)
+			if controls == nil {
+				<-timer.C
+				remaining = 0
+				continue
+			}
+			select {
+			case <-timer.C:
+				remaining = 0
+			case control := <-controls:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				remaining -= time.Since(started)
+				var controlErr error
+				switch control.Kind {
+				case Pause:
+					if !paused {
+						controlErr = comCall(client, 11)
+						paused = controlErr == nil
+					}
+				case Resume:
+					if paused {
+						controlErr = comCall(client, 10)
+						paused = controlErr != nil
+					}
+				case SetVolume:
+					if control.Value < 0 || control.Value > 1 {
+						controlErr = errors.New("volume must be between 0 and 1")
+					} else {
+						gain = control.Value
+					}
+				case Abort:
+					if control.Ack != nil {
+						control.Ack <- nil
+					}
+					return frames, io.ErrClosedPipe
+				default:
+					controlErr = errors.New("unknown native audio control")
+				}
+				if control.Ack != nil {
+					control.Ack <- controlErr
+				}
+				if paused {
+					for paused {
+						control := <-controls
+						switch control.Kind {
+						case Resume:
+							controlErr = comCall(client, 10)
+							paused = controlErr != nil
+						case SetVolume:
+							if control.Value < 0 || control.Value > 1 {
+								controlErr = errors.New("volume must be between 0 and 1")
+							} else {
+								gain = control.Value
+							}
+						default:
+							controlErr = errors.New("audio is paused; resume or stop first")
+						}
+						if control.Ack != nil {
+							control.Ack <- controlErr
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
