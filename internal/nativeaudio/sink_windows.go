@@ -59,10 +59,10 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 		defer coUninitialize.Call()
 	}
 
-	var enumerator, device, client, render uintptr
+	var enumerator, device, client, render unsafe.Pointer
 	defer func() {
-		for _, p := range []uintptr{render, client, device, enumerator} {
-			if p != 0 {
+		for _, p := range []unsafe.Pointer{render, client, device, enumerator} {
+			if p != nil {
 				_ = comCall(p, 2)
 			}
 		}
@@ -211,14 +211,15 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 			clear(block[int(got)*int(wf.BlockAlign):])
 		}
 		ScalePCM16Stereo(block, gain)
-		var data uintptr
+		var data unsafe.Pointer
 		if err = comCall(render, 3, uintptr(bufferFrames), uintptr(unsafe.Pointer(&data))); err != nil {
 			return frames, fmt.Errorf("IAudioRenderClient.GetBuffer: %w", err)
 		}
-		copy(unsafe.Slice((*byte)(unsafe.Pointer(data)), len(block)), block)
+		copy(unsafe.Slice((*byte)(data), len(block)), block)
 		if err = comCall(render, 4, uintptr(bufferFrames), 0); err != nil {
 			return frames, fmt.Errorf("IAudioRenderClient.ReleaseBuffer: %w", err)
 		}
+		runtime.KeepAlive(data)
 		frames += uint64(got)
 		if onFrames != nil {
 			onFrames(frames)
@@ -301,20 +302,24 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 	}
 }
 
-func createInstance(clsid, iid *guid, out *uintptr) error {
+func createInstance(clsid, iid *guid, out *unsafe.Pointer) error {
 	hr, _, _ := coCreate.Call(uintptr(unsafe.Pointer(clsid)), 0, 1, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(out)))
+	runtime.KeepAlive(clsid)
+	runtime.KeepAlive(iid)
+	runtime.KeepAlive(out)
 	if int32(hr) < 0 {
 		return fmt.Errorf("CoCreateInstance: 0x%08X", uint32(hr))
 	}
 	return nil
 }
 
-func comCall(object uintptr, slot int, args ...uintptr) error {
-	vtbl := *(*uintptr)(unsafe.Pointer(object))
-	method := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(slot)*unsafe.Sizeof(uintptr(0))))
-	args = append([]uintptr{object}, args...)
+func comCall(object unsafe.Pointer, slot int, args ...uintptr) error {
+	vtbl := *(*unsafe.Pointer)(object)
+	method := *(*uintptr)(unsafe.Add(vtbl, uintptr(slot)*unsafe.Sizeof(uintptr(0))))
+	args = append([]uintptr{uintptr(object)}, args...)
 	hr, _, _ := syscall.SyscallN(method, args...)
 	runtime.KeepAlive(object)
+	runtime.KeepAlive(vtbl)
 	if int32(hr) < 0 {
 		return fmt.Errorf("HRESULT 0x%08X", uint32(hr))
 	}
