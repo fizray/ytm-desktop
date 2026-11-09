@@ -32,3 +32,9 @@ The Home request uses `browseId: FEmusic_home` and the response continuation tok
 ## Validation status
 
 Parser and endpoint behavior are covered with sanitized response fixtures, including unknown, false, true, order/deduplication, continuation, authentication, and upstream error cases. This is not proof that the current signed-in user's Home response has the same metadata or pin order. Keep LIB09 at CHECK until a user-approved isolated-account capture verifies that live path. No account data or tokens are committed.
+
+## Frontend behavior
+
+The account sidebar reads this endpoint while Google is connected. It distinguishes unavailable pin metadata (`known:false`) from a recognized empty pin list (`known:true`, no items), retains endpoint order, and deduplicates page continuations by song ID. Refresh restarts from the first page; “Muat lainnya” appends one continuation page. Selecting a pin passes the displayed pin list as the playback queue context. The UI does not add or remove pins.
+
+Logout and explicit account switching abort the in-flight request and clear rendered pins. Request generations also reject late results from an aborted account scope. Sanitized Playwright fixtures cover order, deduplication, paging, unknown versus empty, and playback context. The delayed-response-after-logout case is currently skipped: its fixture does not render the Settings control needed to reach logout, despite the connected-account status fixture. This does not verify stale-result handling after logout or a live signed-in account; LIB09 remains CHECK.

@@ -71,6 +71,7 @@ import { IntegrationPanel } from "./IntegrationPanel";
 import { playerText } from "./PlayerFeatures";
 import { ReplayView, aggregateReplay } from "./Replay";
 import { ArtworkPanel } from "./ArtworkPanel";
+import { AccountPins } from "./AccountPins";
 import { t } from "./i18n";
 import type { Period } from "./Replay";
 import { ramp, type Fade } from "./Crossfade";
@@ -170,6 +171,7 @@ export default function App() {
   const [pageError, setPageError] = useState("");
   const [search, setSearch] = useState("");
   const [suggestions,setSuggestions]=useState<string[]>([]),[searchHistory,setSearchHistory]=useState<string[]>([]),[replayEvents,setReplayEvents]=useState<ListeningEvent[]>([]),[replayPeriod,setReplayPeriod]=useState<Period>("month"),[cacheInfo,setCacheInfo]=useState<{audio:{usedBytes:number;maxBytes:number};images:{usedBytes:number;maxBytes:number}}|null>(null),[cachedItems,setCachedItems]=useState<Array<{id:string;itag:number;title:string;artist:string;bytes:number;length:number;complete:boolean}>>([]),[sortBy,setSortBy]=useState("title"),[layout,setLayout]=useState("list");
+  const searchSuggestionGeneration=useRef(0);
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
@@ -179,6 +181,7 @@ export default function App() {
   const [focusedFull, setFocusedFull] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [artworkResult,setArtworkResult]=useState<{albumArtworkUrl?:string;colors?:unknown}|null>(null);
+  const [accountSwitching,setAccountSwitching]=useState(false),[accountGeneration,setAccountGeneration]=useState(0);
   const [login, setLogin] = useState(false);
   const [loginStarted, setLoginStarted] = useState(false);
   const [busy, setBusy] = useState("");
@@ -367,6 +370,8 @@ export default function App() {
           color: "yellow",
         });
       await refreshStatus();
+      setAccountSwitching(false);
+      setAccountGeneration((n)=>n+1);
       setLoginStarted(false);
       setLogin(false);
       setReload((n) => n + 1);
@@ -384,8 +389,11 @@ export default function App() {
   function closeGoogleLogin() {
     setLogin(false);
     setLoginStarted(false);
+    setAccountSwitching(false);
+    setAccountGeneration((n)=>n+1);
     void api("google/cancel", {}).catch(fail);
   }
+  function switchGoogleAccount(){setAccountSwitching(true);setAccountGeneration((n)=>n+1);setSettings(false);setLogin(true)}
   useEffect(() => {
     if (login && !loginStarted && location.hostname === "wails.localhost")
       void perform("google-start", openGoogleLogin);
@@ -428,7 +436,7 @@ export default function App() {
   useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value,crossfadeSeconds:0})}).catch(()=>{});},[]);
   useEffect(()=>{if(!current){setArtworkResult(null);return}const c=new AbortController();const q=new URLSearchParams({id:current.id,title:current.title,artist:current.artist,album:current.album||"",duration:String(current.duration||0),kind:current.kind,thumbnail:current.thumbnail||""});api<{result?:{albumArtworkUrl?:string;colors?:unknown}}>(`artwork?${q}`,undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setArtworkResult(v.result||null)}).catch(()=>{if(!c.signal.aborted)setArtworkResult(null)});return()=>c.abort()},[current?.id,current?.title,current?.artist,current?.album,current?.duration,current?.thumbnail,current?.kind]);
   useEffect(()=>{const c=new AbortController();api<string[]>("search-history",undefined,undefined,c.signal).then(v=>setSearchHistory(Array.isArray(v)?v:[])).catch(()=>{});return()=>c.abort()},[]);
-  useEffect(()=>{const q=search.trim();if(q.length<2){setSuggestions([]);return}const c=new AbortController();const timer=setTimeout(()=>api<string[]>(`suggest?q=${encodeURIComponent(q)}`,undefined,undefined,c.signal).then(v=>setSuggestions(Array.isArray(v)?v:[])).catch(()=>{}),250);return()=>{clearTimeout(timer);c.abort()}},[search]);
+  useEffect(()=>{const q=search.trim(),generation=++searchSuggestionGeneration.current;if(q.length<2){setSuggestions([]);return}const c=new AbortController();const timer=setTimeout(()=>api<string[]>(`suggest?q=${encodeURIComponent(q)}`,undefined,undefined,c.signal).then(v=>{if(generation===searchSuggestionGeneration.current&&!c.signal.aborted)setSuggestions(Array.isArray(v)?v:[])}).catch(()=>{}),250);return()=>{clearTimeout(timer);c.abort()}},[search]);
   useEffect(()=>{if(replayOpen)void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)},[replayOpen]);
   useEffect(()=>{if(settings){void api<typeof cacheInfo>('cache').then(v=>{if(v?.audio)setCacheInfo(v)}).catch(()=>{});void api<{items:Array<{id:string;itag:number;title:string;artist:string;bytes:number;length:number;complete:boolean}>}>('cache/items').then(v=>setCachedItems(v.items||[])).catch(()=>setCachedItems([]))}},[settings]);
   function updateFeatures(patch: Partial<Features>) {
@@ -1475,6 +1483,7 @@ export default function App() {
             <small>Dari akun Google</small>
           </span>
         </button>
+        <AccountPins enabled={!!status?.google.connected&&!accountSwitching} accountIdentity={`${status?.google.name||""}:${accountGeneration}`} play={(item,context)=>begin(item,context)}/>
         <div className="sidebar-spacer" />
         <button className="nav-link" onClick={() => setSettings(true)}>
           <Settings size={20} />
@@ -1523,6 +1532,8 @@ export default function App() {
           className="search-form"
           onSubmit={(e) => {
             e.preventDefault();
+            searchSuggestionGeneration.current++;
+            setSuggestions([]);
             if (search.trim())
               navigate({
                 type: "search",
@@ -1531,7 +1542,6 @@ export default function App() {
                 kind: "",
               });
             if(search.trim())setSearchHistory(v=>[search.trim(),...v.filter(x=>x!==search.trim())].slice(0,50));
-            setSuggestions([]);
           }}
         >
           <TextInput
@@ -1556,7 +1566,7 @@ export default function App() {
             size="md"
           />
         </form>
-        {suggestions.length>0&&<div className="search-suggestions" role="listbox">{[...searchHistory.filter(x=>x.toLowerCase().includes(search.toLowerCase())).slice(0,4),...suggestions].slice(0,7).map((item,i)=><button key={`${item}-${i}`} onClick={()=>{setSearch(item);navigate({type:"search",title:"Hasil pencarian",query:item,kind:""});setSuggestions([])}}>{item}</button>)}</div>}
+        {suggestions.length>0&&<div className="search-suggestions" role="listbox">{[...searchHistory.filter(x=>x.toLowerCase().includes(search.toLowerCase())).slice(0,4),...suggestions].slice(0,7).map((item,i)=><button key={`${item}-${i}`} onClick={()=>{searchSuggestionGeneration.current++;setSearch(item);navigate({type:"search",title:"Hasil pencarian",query:item,kind:""});setSuggestions([])}}>{item}</button>)}</div>}
         </div>
         <HeaderClock />
         <div className="topbar-actions">
@@ -2140,10 +2150,7 @@ export default function App() {
                 <Button
                   variant="light"
                   color="gray"
-                  onClick={() => {
-                    setSettings(false);
-                    setLogin(true);
-                  }}
+                  onClick={switchGoogleAccount}
                 >
                   {status?.google.connected ? "Ganti akun" : "Masuk"}
                 </Button>
@@ -2156,6 +2163,8 @@ export default function App() {
                   loading={busy === "logout"}
                   onClick={() =>
                     void perform("logout", async () => {
+                      setAccountSwitching(true);
+                      setAccountGeneration((n)=>n+1);
                       requestPlayback(false);
                       audio.current?.pause();
                       await api("google/logout", {});
@@ -2163,6 +2172,7 @@ export default function App() {
                       setPosition(0);
                       setLikes({});
                       await refreshStatus();
+                      setAccountSwitching(false);
                       setView(initialView);
                     })
                   }

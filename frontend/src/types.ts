@@ -29,6 +29,7 @@ export type Page = {
   personal: boolean;
   continuation?: string;
 };
+export type ListenAgainPinsPage = { known: boolean; items: Item[]; continuation?: string };
 export type PlayerState = {
   version: number;
   queue: Item[];
