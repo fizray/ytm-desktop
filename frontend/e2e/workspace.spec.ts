@@ -119,10 +119,14 @@ test("real audio stream plays and seeks through the Go relay", async ({
   await expect(page.locator(".track-row").first()).toBeVisible({
     timeout: 45000,
   });
-  await page
+  const targetTrack = page
     .locator(".track-row")
-    .first()
-    .getByRole("button", { name: /^Putar / })
+    .filter({ has: page.getByText("Let Down", { exact: true }) })
+    .filter({ hasText: "Radiohead" })
+    .first();
+  await expect(targetTrack).toBeVisible();
+  await targetTrack
+    .getByRole("button", { name: "Putar Let Down", exact: true })
     .click();
   await expect
     .poll(
