@@ -2,7 +2,13 @@
 
 ## Status
 
-Runner prepared. **NOT RUN**: the roadmap binary is not built yet. Root should run it after the UI merge is stable and report the JSON result, screenshot, and any page errors before marking native UI smoke complete.
+Native UI smoke passed on `build/bin/ytmusic-desktop-retry.exe` on 2026-11-09.
+
+- Result: `artifacts/roadmap-native-2026-11-09T143440-128Z-4632.json`
+- Screenshot: `artifacts/roadmap-native-2026-11-09T143440-128Z-4632.png`
+- Checks: embedded UI, muted synthetic Opus playback, Stop pauses all audio, and Settings Playback tab; 4/4 passed with zero page errors.
+- The WebView2 CDP target initially reported `about:blank`. The fixture fetch shim was installed before its first app navigation so the initial queue was seeded before UI hydration. The shim handled `/api/state`, `/api/status`, `/api/preferences`, `/api/search-history`, `/api/browse`, `/api/artwork`, `/api/resolve`, and `/api/playback/start`; `/api/quit` and `/api/native-media` passed through to the app.
+- The fixture served only local Opus files over loopback. The run recorded no external requests and used no account credentials or provider services.
 
 ## Run
 
@@ -29,6 +35,6 @@ The runner refuses to attach if loopback port 9297 is already occupied. Each run
 - Open Settings and confirm its Playback tab is visible.
 - Require zero browser page errors.
 
-The Playwright API fixture intercepts app API calls and serves local synthetic media. It does not use a Google account, provider credentials, remote playback source, or account mutation. The runner does not build the app.
+The native runner installs a fetch shim before the embedded WebView2 app loads, seeds the playback queue before its first UI hydration, and serves local synthetic Opus media over loopback. It does not use a Google account, provider credentials, remote playback source, or account mutation. The runner does not build the app.
 
 The JSON result records the binary path, isolated profile, check counts, fixture starts, page errors, screenshot path, and limits. This is a native UI smoke check only. It does not verify physical speakers, exclusive WASAPI, or account-backed playback.
