@@ -1576,8 +1576,6 @@ export default function App() {
         </div>
       </header>
       <main className="main-content">
-        {current&&features.playerMode==="full"&&focusedFull?<FullPlayerView item={artworkResult?.albumArtworkUrl?{...current,thumbnail:artworkResult.albumArtworkUrl}:current} queue={state.queue} index={state.index} position={position} seek={seekPlayback} onBack={()=>setFocusedFull(false)} onPick={pickQueue} onFullscreen={toggleFullscreen} reduceMotion={features.reduceMotion} language={features.language}/>:<>
-        {current&&features.playerMode==="full"&&<Button className="reopen-full-player" onClick={()=>setFocusedFull(true)}>Buka pemutar penuh · {current.title}</Button>}
         {!online && (
           <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md">
             Koneksi terputus. Musik akan dicoba lagi setelah koneksi kembali
@@ -1585,6 +1583,8 @@ export default function App() {
           </Alert>
         )}
         {online && serviceWarning && <Alert color="yellow" icon={<AlertCircle size={17} />} mb="md" role="alert">{serviceWarning}</Alert>}
+        {current&&features.playerMode==="full"&&focusedFull?<FullPlayerView item={artworkResult?.albumArtworkUrl?{...current,thumbnail:artworkResult.albumArtworkUrl}:current} queue={state.queue} index={state.index} position={position} seek={seekPlayback} onBack={()=>setFocusedFull(false)} onPick={pickQueue} onFullscreen={toggleFullscreen} reduceMotion={features.reduceMotion} language={features.language}/>:<>
+        {current&&features.playerMode==="full"&&<Button className="reopen-full-player" onClick={()=>setFocusedFull(true)}>Buka pemutar penuh · {current.title}</Button>}
         <div className="page-heading">
           <div>
             <h1>

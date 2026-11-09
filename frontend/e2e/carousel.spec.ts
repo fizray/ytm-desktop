@@ -51,7 +51,11 @@ for(const width of [1440,900]){
     await expect(page.locator('.player-track strong')).toHaveText('Lagu 20');
     await expect(page.locator('.queue-item')).toHaveCount(20);
     await expect.poll(()=>page.locator('audio[data-active="true"]').evaluate((a:HTMLAudioElement)=>a.currentTime)).toBeGreaterThan(.1);
+    await expect(page.locator('.full-player-stage')).toBeVisible();
+    await page.getByRole('button',{name:'Kembali ke jelajah',exact:true}).click();
+    await expect(shelf).toBeVisible();
     await page.getByRole('button',{name:'Tutup antrean',exact:true}).first().click();
+    await expect(page.locator('.queue-panel')).toHaveCount(0);
     await row.focus();await page.keyboard.press('Home');await expect(left).toBeDisabled();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   });
