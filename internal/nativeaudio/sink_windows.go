@@ -87,6 +87,10 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 	if bufferFrames == 0 || bufferFrames > 65536 {
 		return 0, fmt.Errorf("unexpected WASAPI buffer frame count: %d", bufferFrames)
 	}
+	chunkFrames := bufferFrames / 2
+	if chunkFrames == 0 {
+		chunkFrames = 1
+	}
 	if err = comCall(client, 14, uintptr(unsafe.Pointer(&iidRenderClient)), uintptr(unsafe.Pointer(&render))); err != nil {
 		return 0, fmt.Errorf("IAudioClient.GetService: %w", err)
 	}
@@ -106,7 +110,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 		}
 	}()
 
-	blockSize := int(bufferFrames) * int(wf.BlockAlign)
+	blockSize := int(chunkFrames) * int(wf.BlockAlign)
 	type readResult struct {
 		block []byte
 		n     int
@@ -207,16 +211,16 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 		if got == 0 {
 			return frames, nil
 		}
-		if got < bufferFrames {
+		if got < chunkFrames {
 			clear(block[int(got)*int(wf.BlockAlign):])
 		}
 		ScalePCM16Stereo(block, gain)
 		var data unsafe.Pointer
-		if err = comCall(render, 3, uintptr(bufferFrames), uintptr(unsafe.Pointer(&data))); err != nil {
+		if err = comCall(render, 3, uintptr(chunkFrames), uintptr(unsafe.Pointer(&data))); err != nil {
 			return frames, fmt.Errorf("IAudioRenderClient.GetBuffer: %w", err)
 		}
 		copy(unsafe.Slice((*byte)(data), len(block)), block)
-		if err = comCall(render, 4, uintptr(bufferFrames), 0); err != nil {
+		if err = comCall(render, 4, uintptr(chunkFrames), 0); err != nil {
 			return frames, fmt.Errorf("IAudioRenderClient.ReleaseBuffer: %w", err)
 		}
 		runtime.KeepAlive(data)
@@ -227,7 +231,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
 			return frames, nil
 		}
-		remaining := time.Duration(bufferFrames) * time.Second / time.Duration(wf.SamplesPerSec)
+		remaining := time.Duration(chunkFrames) * time.Second / time.Duration(wf.SamplesPerSec)
 		for remaining > 0 {
 			started := time.Now()
 			timer := time.NewTimer(remaining)
