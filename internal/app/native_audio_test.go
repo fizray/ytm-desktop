@@ -62,7 +62,11 @@ func TestNativeAudioControlsSeekPositionAndStop(t *testing.T) {
 	if got := controller.snapshot().Position; got < 1 {
 		t.Fatalf("position after seek = %.3f, want >= 1", got)
 	}
+	stopStarted := time.Now()
 	controller.stop()
+	if elapsed := time.Since(stopStarted); elapsed > 2*time.Second {
+		t.Fatalf("stop took %s; want it to finish within 2s", elapsed)
+	}
 	if got := controller.snapshot().State; got != "stopped" {
 		t.Fatalf("state after stop = %q", got)
 	}

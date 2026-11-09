@@ -93,6 +93,10 @@ func (c *nativeAudioController) run(ctx context.Context, generation uint64, ffmp
 	}
 	args = append(args, "-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1")
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	// CommandContext kills FFmpeg on cancellation, but on Windows os/exec may
+	// still be waiting for its stdin-copy goroutine to finish writing into the
+	// child pipe. Bound that cleanup wait so Stop and seek cannot hang forever.
+	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Stdin = resp.Body
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
