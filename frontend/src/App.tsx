@@ -1489,7 +1489,7 @@ export default function App() {
         <div className="sidebar-spacer" />
         <button className="nav-link" onClick={() => setSettings(true)}>
           <Settings size={20} />
-          Pengaturan
+          {t(features.language,"settings")}
         </button>
         <button
           className="account-button"
@@ -2130,9 +2130,9 @@ export default function App() {
       >
         <Tabs defaultValue="account">
           <Tabs.List mb="lg">
-            <Tabs.Tab value="account">Akun</Tabs.Tab>
+            <Tabs.Tab value="account">{t(features.language,"account")}</Tabs.Tab>
             <Tabs.Tab value="playback">{t(features.language,"playback")}</Tabs.Tab>
-            <Tabs.Tab value="artwork">Artwork</Tabs.Tab>
+            <Tabs.Tab value="artwork">{t(features.language,"artwork")}</Tabs.Tab>
             <Tabs.Tab value="scrobble">Last.fm</Tabs.Tab>
             <Tabs.Tab value="integrations">{t(features.language,"integrations")}</Tabs.Tab>
             <Tabs.Tab value="library-tools">{t(features.language,"library")}</Tabs.Tab>
@@ -2146,7 +2146,7 @@ export default function App() {
                   <Text size="sm" c="dimmed">
                     {status?.google.connected
                       ? status.google.name
-                      : "Belum terhubung"}
+                      : t(features.language,"signedOut")}
                   </Text>
                 </div>
                 <Button
@@ -2154,7 +2154,7 @@ export default function App() {
                   color="gray"
                   onClick={switchGoogleAccount}
                 >
-                  {status?.google.connected ? "Ganti akun" : "Masuk"}
+                  {status?.google.connected ? t(features.language,"switchAccount") : t(features.language,"signIn")}
                 </Button>
               </Group>
               {status?.google.connected && (
@@ -2179,33 +2179,31 @@ export default function App() {
                     })
                   }
                 >
-                  Keluar dan bersihkan antrean
+                  {t(features.language,"signOutClearQueue")}
                 </Button>
               )}
               <Divider />
               <Text size="sm" c="dimmed">
-                Preferensi aplikasi dan koneksi Last.fm terpisah dari Google.
-                Queue disimpan di perangkat; aplikasi dibuka dalam keadaan
-                pause.
+                {t(features.language,"accountSeparation")}
               </Text>
               <Alert
                 color="yellow"
-                title="Aktivitas Google"
+                title={t(features.language,"googleActivity")}
                 icon={<Info size={17} />}
               >
                 {status?.history.message ??
-                  "Pencatatan aktivitas akun belum diverifikasi."}
+                  t(features.language,"googleActivityUnverified")}
               </Alert>
               <Button
                 variant="subtle"
                 color="gray"
                 onClick={() => void api("quit", {})}
               >
-                Keluar dari aplikasi
+                {t(features.language,"quitApp")}
               </Button>
             </Stack>
           </Tabs.Panel>
-          <Tabs.Panel value="integrations"><IntegrationPanel features={features} update={updateFeatures}/></Tabs.Panel>
+          <Tabs.Panel value="integrations"><IntegrationPanel features={features} update={updateFeatures} language={features.language}/></Tabs.Panel>
           <Tabs.Panel value="artwork"><ArtworkPanel item={current||undefined} features={features} update={updateFeatures} onArtwork={setArtworkResult}/></Tabs.Panel>
           <Tabs.Panel value="playback">
             <Stack>
@@ -2214,16 +2212,16 @@ export default function App() {
               <Switch label={t(features.language,"musicOnly")} checked={features.musicOnly} onChange={e=>updateFeatures({musicOnly:e.currentTarget.checked})}/>
               <Text size="sm" fw={600}>{t(features.language,"hiddenShelves")}</Text>
               {Array.from(new Set(page?.shelves.map(s=>s.title)||[])).map(title=><Switch key={title} label={title} checked={!features.hiddenShelves.includes(title)} onChange={e=>updateFeatures({hiddenShelves:e.currentTarget.checked?features.hiddenShelves.filter(v=>v!==title):[...features.hiddenShelves,title]})}/>)}
-              <Select label="Mode player" data={[{value:"full",label:"Penuh"},{value:"compact",label:"Ringkas"}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
-              <Switch label="Kurangi animasi" checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
-              <Text size="sm" c="dimmed">Crossfade sementara dinonaktifkan. Output tetap memakai satu sesi player bersama.</Text>
-              <Select label="Tema" data={[{value:"system",label:"Sistem"},{value:"light",label:"Terang"},{value:"dark",label:"Gelap"}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
+              <Select label={t(features.language,"playbackMode")} data={[{value:"full",label:t(features.language,"full")},{value:"compact",label:t(features.language,"compact")}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
+              <Switch label={t(features.language,"reduceMotion")} checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
+              <Text size="sm" c="dimmed">{t(features.language,"crossfadeDisabled")}</Text>
+              <Select label={t(features.language,"theme")} data={[{value:"system",label:t(features.language,"system")},{value:"light",label:t(features.language,"light")},{value:"dark",label:t(features.language,"dark")}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
               <Select
-                label="Preferensi kualitas audio"
-                description="Kualitas aktual mengikuti stream yang tersedia."
+                label={t(features.language,"audioQuality")}
+                description={t(features.language,"actualQuality")}
                 data={[
-                  { value: "highest", label: "Tertinggi yang tersedia" },
-                  { value: "balanced", label: "Seimbang · sekitar 128 kbps" },
+                  { value: "highest", label: t(features.language,"highestAvailable") },
+                  { value: "balanced", label: t(features.language,"balancedQuality") },
                 ]}
                 value={state.quality}
                 onChange={(value) =>
@@ -2234,8 +2232,8 @@ export default function App() {
                 }
               />
               <Switch
-                label="Autoplay"
-                description="Lanjutkan dengan rekomendasi saat antrean selesai."
+                label={t(features.language,"autoplay")}
+                description={t(features.language,"autoplayDescription")}
                 checked={state.autoplay}
                 onChange={(e) => {
                   const checked = e.currentTarget.checked;
@@ -2247,11 +2245,9 @@ export default function App() {
               <Text size="sm">{t(features.language,"cacheAudio")}: {Math.round(features.audioCacheBytes/1048576)}</Text><Slider min={64} max={4096} step={64} value={Math.round(features.audioCacheBytes/1048576)} onChangeEnd={v=>updateFeatures({audioCacheBytes:v*1048576})} aria-label={t(features.language,"cacheAudio")}/>
               <Text size="sm">{t(features.language,"cacheImages")}: {Math.round(features.imageCacheBytes/1048576)}</Text><Slider min={16} max={1024} step={16} value={Math.round(features.imageCacheBytes/1048576)} onChangeEnd={v=>updateFeatures({imageCacheBytes:v*1048576})} aria-label={t(features.language,"cacheImages")}/>
               <Text size="sm" c="dimmed">
-                Output mengikuti perangkat default Windows. Tombol X
-                menyembunyikan aplikasi ke tray. Startup otomatis mati. Gapless
-                masih perlu diuji.
+                {t(features.language,"windowsOutputNote")}
               </Text>
-              {status?.nativeMedia?.error && <Alert color="yellow" title="Kontrol media Windows belum tersedia">{status.nativeMedia.error}</Alert>}
+              {status?.nativeMedia?.error && <Alert color="yellow" title={t(features.language,"mediaUnavailable")}>{status.nativeMedia.error}</Alert>}
             </Stack>
           </Tabs.Panel>
           <Tabs.Panel value="scrobble">
@@ -2261,19 +2257,19 @@ export default function App() {
                   <Text fw={600}>Last.fm</Text>
                   <Text c="dimmed" size="sm">
                     {status?.lastfm.connected
-                      ? `Terhubung sebagai ${status.lastfm.user}`
-                      : "Hubungkan untuk mencatat musik yang didengar."}
+                      ? `${t(features.language,"connectedAs")} ${status.lastfm.user}`
+                      : t(features.language,"lastfmConnectNote")}
                   </Text>
                 </div>
                 <Badge color={status?.lastfm.connected ? "green" : "gray"}>
-                  {status?.lastfm.connected ? "Terhubung" : "Belum terhubung"}
+                  {status?.lastfm.connected ? t(features.language,"connected") : t(features.language,"signedOut")}
                 </Badge>
               </Group>
               {status?.lastfm.connected ? (
                 <>
                   <Switch
-                    label="Jeda scrobbling"
-                    description="Pemutaran selama jeda tidak dikirim belakangan."
+                    label={t(features.language,"pauseSubmissions")}
+                    description={t(features.language,"scrobblePauseDescription")}
                     checked={status.lastfm.paused}
                     onChange={(e) => {
                       const paused = e.currentTarget.checked;
@@ -2284,7 +2280,7 @@ export default function App() {
                     }}
                   />
                   <Text size="sm" c="dimmed">
-                    {status.lastfm.pending} scrobble menunggu pengiriman.
+                    {status.lastfm.pending} {t(features.language,"scrobblesPending")}
                   </Text>
                   {status.lastfm.error && (
                     <Alert color="yellow">{status.lastfm.error}</Alert>
@@ -2300,7 +2296,7 @@ export default function App() {
                       })
                     }
                   >
-                    Putuskan akun dan hapus pengiriman tertunda
+                    {t(features.language,"lastfmDisconnect")}
                   </Button>
                 </>
               ) : (
@@ -2308,18 +2304,16 @@ export default function App() {
                   {!status?.lastfm.configured && (
                     <>
                       <Text size="sm" c="dimmed">
-                        Untuk build pribadi ini, masukkan kredensial aplikasi
-                        dari akun API Last.fm milikmu. Shared secret disimpan
-                        terenkripsi di Windows.
+                        {t(features.language,"lastfmCredentialsNote")}
                       </Text>
                       <TextInput
-                        label="API key Last.fm"
+                        label={t(features.language,"lastfmApiKey")}
                         value={apiKey}
                         onChange={(e) => setApiKey(e.currentTarget.value)}
                         autoComplete="off"
                       />
                       <PasswordInput
-                        label="Shared secret"
+                        label={t(features.language,"sharedSecret")}
                         value={apiSecret}
                         onChange={(e) => setApiSecret(e.currentTarget.value)}
                         autoComplete="new-password"
@@ -2341,7 +2335,7 @@ export default function App() {
                           })
                         }
                       >
-                        Simpan kredensial
+                        {t(features.language,"saveCredentials")}
                       </Button>
                     </>
                   )}
@@ -2355,7 +2349,7 @@ export default function App() {
                       })
                     }
                   >
-                    Hubungkan Last.fm
+                    {t(features.language,"connectLastfm")}
                   </Button>
                   <Button
                     variant="light"
@@ -2369,17 +2363,16 @@ export default function App() {
                       })
                     }
                   >
-                    Saya sudah memberi izin
+                    {t(features.language,"permissionGranted")}
                   </Button>
                 </>
               )}
               <Text size="xs" c="dimmed">
-                Scrobble berdasarkan waktu yang benar-benar didengar. Seek tidak
-                menambah waktu dengar.
+                {t(features.language,"scrobbleNote")}
               </Text>
             </Stack>
           </Tabs.Panel>
-          <Tabs.Panel value="library-tools"><Stack><Group justify="space-between"><Text>{t(features.language,"history")}</Text><Button size="xs" variant="subtle" onClick={()=>void perform("clear-history",async()=>{await api("search-history",undefined,"DELETE");setSearchHistory([])})}>{t(features.language,"clearHistory")}</Button></Group>{searchHistory.slice(0,10).map((q,i)=><Button key={`${q}-${i}`} variant="subtle" justify="space-between" onClick={()=>{setSearch(q);setSettings(false);navigate({type:"search",title:"Hasil pencarian",query:q,kind:""})}}>{q}</Button>)}<Divider/><Text size="sm">Cache audio: {cacheInfo?`${(cacheInfo.audio.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.audio.maxBytes/1048576).toFixed(0)} MiB`:t(features.language,"unavailable")} · Gambar: {cacheInfo?`${(cacheInfo.images.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.images.maxBytes/1048576).toFixed(0)} MiB`:t(features.language,"unavailable")}</Text><Group><Button color="red" variant="light" disabled={!cacheInfo?.audio.usedBytes} onClick={()=>void perform("clear-audio-cache",async()=>{await api("cache?namespace=audio",undefined,"DELETE");setCacheInfo({...cacheInfo!,audio:{...cacheInfo!.audio,usedBytes:0}});void api<{items:typeof cachedItems}>("cache/items").then(v=>setCachedItems(v.items||[]))})}>{t(features.language,"clearAudio")}</Button><Button color="red" variant="light" disabled={!cacheInfo?.images.usedBytes} onClick={()=>void perform("clear-image-cache",async()=>{await api("cache?namespace=images",undefined,"DELETE");setCacheInfo({...cacheInfo!,images:{...cacheInfo!.images,usedBytes:0}})})}>{t(features.language,"clearImages")}</Button></Group><Text fw={600}>Cached song renditions</Text>{cachedItems.length?cachedItems.map(x=><Text size="sm" key={`${x.id}-${x.itag}`}>{x.title} · {x.artist} · {(x.bytes/1048576).toFixed(1)} MiB · {x.complete?"Complete":"Partial"}</Text>):<Text size="sm" c="dimmed">{t(features.language,"noCacheItems")}</Text>}<Button onClick={()=>setReplayOpen(true)}>Buka Replay</Button><Button onClick={async()=>{const backup=await api<unknown>("backup");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:"application/json"}));a.download="ytmusic-backup.json";a.click();URL.revokeObjectURL(a.href)}}>Ekspor backup JSON</Button><TextInput type="file" accept="application/json" aria-label="Impor backup JSON" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){fail(new Error("File backup terlalu besar"));return}void file.text().then(raw=>{const data:unknown=JSON.parse(raw);if(!data||typeof data!=="object"||!("version" in data)||!("state" in data)||!("listeningHistory" in data))throw new Error("Format backup tidak valid");if(window.confirm("Pulihkan backup? Data antrean dan riwayat perangkat akan diganti."))return api("backup",data).then(()=>location.reload())}).catch(fail)}}/></Stack></Tabs.Panel>
+          <Tabs.Panel value="library-tools"><Stack><Group justify="space-between"><Text>{t(features.language,"history")}</Text><Button size="xs" variant="subtle" onClick={()=>void perform("clear-history",async()=>{await api("search-history",undefined,"DELETE");setSearchHistory([])})}>{t(features.language,"clearHistory")}</Button></Group>{searchHistory.slice(0,10).map((q,i)=><Button key={`${q}-${i}`} variant="subtle" justify="space-between" onClick={()=>{setSearch(q);setSettings(false);navigate({type:"search",title:"Hasil pencarian",query:q,kind:""})}}>{q}</Button>)}<Divider/><Text size="sm">{t(features.language,"cacheAudio")}: {cacheInfo?`${(cacheInfo.audio.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.audio.maxBytes/1048576).toFixed(0)} MiB`:t(features.language,"unavailable")} · {t(features.language,"cacheImages")}: {cacheInfo?`${(cacheInfo.images.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.images.maxBytes/1048576).toFixed(0)} MiB`:t(features.language,"unavailable")}</Text><Group><Button color="red" variant="light" disabled={!cacheInfo?.audio.usedBytes} onClick={()=>void perform("clear-audio-cache",async()=>{await api("cache?namespace=audio",undefined,"DELETE");setCacheInfo({...cacheInfo!,audio:{...cacheInfo!.audio,usedBytes:0}});void api<{items:typeof cachedItems}>("cache/items").then(v=>setCachedItems(v.items||[]))})}>{t(features.language,"clearAudio")}</Button><Button color="red" variant="light" disabled={!cacheInfo?.images.usedBytes} onClick={()=>void perform("clear-image-cache",async()=>{await api("cache?namespace=images",undefined,"DELETE");setCacheInfo({...cacheInfo!,images:{...cacheInfo!.images,usedBytes:0}})})}>{t(features.language,"clearImages")}</Button></Group><Text fw={600}>{t(features.language,"cachedRenditions")}</Text>{cachedItems.length?cachedItems.map(x=><Text size="sm" key={`${x.id}-${x.itag}`}>{x.title} · {x.artist} · {(x.bytes/1048576).toFixed(1)} MiB · {x.complete?"Complete":"Partial"}</Text>):<Text size="sm" c="dimmed">{t(features.language,"noCacheItems")}</Text>}<Button onClick={()=>setReplayOpen(true)}>{t(features.language,"openReplay")}</Button><Button onClick={async()=>{const backup=await api<unknown>("backup");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:"application/json"}));a.download="ytmusic-backup.json";a.click();URL.revokeObjectURL(a.href)}}>{t(features.language,"backup")}</Button><TextInput type="file" accept="application/json" aria-label={t(features.language,"importBackup")} onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){fail(new Error(t(features.language,"backupTooLarge")));return}void file.text().then(raw=>{const data:unknown=JSON.parse(raw);if(!data||typeof data!=="object"||!("version" in data)||!("state" in data)||!("listeningHistory" in data))throw new Error(t(features.language,"invalidBackup"));if(window.confirm(t(features.language,"restoreBackup")))return api("backup",data).then(()=>location.reload())}).catch(fail)}}/></Stack></Tabs.Panel>
           <Tabs.Panel value="replay"><ReplayView events={replayEvents} period={replayPeriod} onPeriod={setReplayPeriod} genreEnabled={features.genreEnabled} language={features.language} exportCard={()=>{const r=aggregateReplay(replayEvents,replayPeriod);const canvas=document.createElement("canvas");canvas.width=1200;canvas.height=630;const c=canvas.getContext("2d");if(!c)return;c.fillStyle="#161616";c.fillRect(0,0,1200,630);c.fillStyle="#fff";c.font="bold 58px sans-serif";c.fillText("Your Replay",64,100);c.font="30px sans-serif";c.fillText(`${r.plays} plays · ${(r.seconds/3600).toFixed(1)} hours · ${r.unique} tracks`,64,180);c.font="24px sans-serif";r.songs.slice(0,8).forEach((x,i)=>c.fillText(`${i+1}. ${x.name} · ${x.plays}`,64,250+i*42));const a=document.createElement("a");a.download="replay.png";a.href=canvas.toDataURL("image/png");a.click()}}/></Tabs.Panel>
         </Tabs>
       </Modal>
