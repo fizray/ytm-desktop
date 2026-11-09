@@ -65,6 +65,7 @@ test('a delayed radio response cannot alter a newly selected context', async ({p
     await page.goto('/');
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(()=>f.radioCalls).toBeGreaterThanOrEqual(1);
+    await page.getByRole('button',{name:'Kembali ke jelajah'}).click();
     await page.getByRole('button',{name:'Putar Gapless C',exact:true}).first().click();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     release();
@@ -88,6 +89,7 @@ test('a delayed Next radio response cannot replace a newly selected song', async
     await expect.poll(()=>f.radioCalls).toBe(1);
     await page.getByRole('button',{name:'Lagu berikutnya',exact:true}).click();
     await expect.poll(()=>f.radioCalls).toBe(2);
+    await page.getByRole('button',{name:'Kembali ke jelajah'}).click();
     await page.getByRole('button',{name:'Putar Gapless C',exact:true}).first().click();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     release();
@@ -106,6 +108,7 @@ test('radio remembers prior suggestions when the collection changes', async ({pa
     await page.goto('/');
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(()=>f.state.queue.some((x:{id:string})=>x.id==='gapless___B')).toBe(true);
+    await page.getByRole('button',{name:'Kembali ke jelajah'}).click();
     await page.getByRole('button',{name:'Putar Gapless C',exact:true}).click();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     await expect.poll(()=>f.starts.some((x:{id:string})=>x.id==='fresh-radio'),{timeout:10000}).toBe(true);

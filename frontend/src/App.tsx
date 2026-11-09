@@ -154,7 +154,7 @@ function IconButton({
 }
 
 function FullPlayerView({item,queue,index,position,seek,onBack,onPick,onFullscreen,reduceMotion,language}:{item:Item;queue:Item[];index:number;position:number;seek:(seconds:number)=>void;onBack:()=>void;onPick:(index:number)=>void;onFullscreen:()=>void;reduceMotion:boolean;language:string}) {
-  return <section className="full-player-screen" aria-label={t(language,"full")}>
+  return <section className="full-player-screen" aria-label={language === "en" ? "Full player" : "Pemutar penuh"}>
     <Button variant="subtle" leftSection={<ChevronLeft size={18}/>} onClick={onBack}>{t(language,"backBrowse")}</Button>
     <div className="full-player-stage"><div className="full-art"><Cover item={item} size={320}/></div><div className="full-copy"><Text size="sm" c="dimmed">{t(language,"nowPlaying").toLocaleUpperCase()}</Text><h2>{item.title}</h2><p>{item.artist}</p><Text size="sm" c="dimmed">{item.album||t(language,"albumUnavailable")}</Text><Text size="sm">{[item.year||item.releaseDate,item.viewCount!=null?`${t(language,"views")}: ${item.viewCount.toLocaleString()}`:"",item.likeCount!=null?`${t(language,"likes")}: ${item.likeCount.toLocaleString()}`:"",item.commentCount!=null?`${t(language,"comments")}: ${item.commentCount.toLocaleString()}`:""].filter(Boolean).join(" · ")}</Text><Button variant="light" onClick={onFullscreen}>{t(language,"fullscreen")}</Button></div><Tabs defaultValue="next" className="full-player-tabs"><Tabs.List><Tabs.Tab value="next">{t(language,"upNext")}</Tabs.Tab><Tabs.Tab value="lyrics">{t(language,"lyrics")}</Tabs.Tab></Tabs.List><Tabs.Panel value="next"><div className="full-up-next">{queue.slice(index+1).length?queue.slice(index+1).map((entry,i)=><button key={`${entry.id}-${i}`} onClick={()=>onPick(index+1+i)}><Cover item={entry} size={42}/><span><strong>{entry.title}</strong><small>{entry.artist}</small></span></button>):<Text size="sm" c="dimmed">{t(language,"noUpcoming")}</Text>}</div></Tabs.Panel><Tabs.Panel value="lyrics"><LyricsPanel item={item} position={position} seek={seek} reduceMotion={reduceMotion} language={language}/></Tabs.Panel></Tabs></div>
   </section>;
@@ -205,6 +205,7 @@ export default function App() {
   const [nonce, setNonce] = useState(0);
   const [likes, setLikes] = useState<Record<string, boolean>>({});
   const likeRevision = useRef(0);
+  const likeLookupGeneration = useRef(0);
   const [online, setOnline] = useState(navigator.onLine);
   const [serviceWarning, setServiceWarning] = useState("");
   const audio = useRef<HTMLAudioElement>(null);
@@ -468,18 +469,19 @@ export default function App() {
     return () => clearInterval(timer);
   }, [ready]);
   useEffect(() => {
+    const generation = ++likeLookupGeneration.current;
     if (!current?.id || !status?.google.connected) return;
     const controller = new AbortController();
     const id = current.id;
     const revision = likeRevision.current;
     api<{ liked: boolean; known: boolean }>(`like?id=${encodeURIComponent(id)}`, undefined, undefined, controller.signal)
       .then((result) => {
-        if (result.known && !controller.signal.aborted && revision === likeRevision.current)
+        if (result.known && !controller.signal.aborted && generation === likeLookupGeneration.current && revision === likeRevision.current)
           setLikes((s) => ({ ...s, [id]: result.liked }));
       })
       .catch(() => {});
-    return () => controller.abort();
-  }, [current?.id, status?.google.connected, status?.google.name]);
+    return () => { likeLookupGeneration.current++; controller.abort(); };
+  }, [current?.id, status?.google.connected, status?.google.name, accountGeneration]);
   useEffect(() => {
     if (!ready) return;
     const timer = setInterval(() => {
