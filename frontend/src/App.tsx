@@ -97,7 +97,7 @@ const fail = (error: unknown): void => {
   });
 };
 const iconSize = 19;
-const crossfadeRuntimeAvailable = true;
+const crossfadeRuntimeAvailable = false;
 const isMusicVideo=(item:Item)=>/music.?video|official.?video|user.?generated.?video/i.test(item.musicVideoType||"");
 
 export function Cover({ item, size = 48 }: { item?: Item; size?: number }) {
@@ -434,14 +434,14 @@ export default function App() {
       cancelled = true;
     };
   }, []);
-  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value})}).catch(()=>{});},[]);
+  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value,crossfadeSeconds:0})}).catch(()=>{});},[]);
   useEffect(()=>{if(!current){setArtworkResult(null);return}const c=new AbortController();const q=new URLSearchParams({id:current.id,title:current.title,artist:current.artist,album:current.album||"",duration:String(current.duration||0),kind:current.kind,thumbnail:current.thumbnail||""});api<{result?:{albumArtworkUrl?:string;colors?:unknown}}>(`artwork?${q}`,undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setArtworkResult(v.result||null)}).catch(()=>{if(!c.signal.aborted)setArtworkResult(null)});return()=>c.abort()},[current?.id,current?.title,current?.artist,current?.album,current?.duration,current?.thumbnail,current?.kind]);
   useEffect(()=>{const c=new AbortController();api<string[]>("search-history",undefined,undefined,c.signal).then(v=>setSearchHistory(Array.isArray(v)?v:[])).catch(()=>{});return()=>c.abort()},[]);
   useEffect(()=>{const q=search.trim(),generation=++searchSuggestionGeneration.current;if(q.length<2){setSuggestions([]);return}const c=new AbortController();const timer=setTimeout(()=>api<string[]>(`suggest?q=${encodeURIComponent(q)}`,undefined,undefined,c.signal).then(v=>{if(generation===searchSuggestionGeneration.current&&!c.signal.aborted)setSuggestions(Array.isArray(v)?v:[])}).catch(()=>{}),250);return()=>{clearTimeout(timer);c.abort()}},[search]);
   useEffect(()=>{if(replayOpen)void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)},[replayOpen]);
   useEffect(()=>{if(settings){void api<typeof cacheInfo>('cache').then(v=>{if(v?.audio)setCacheInfo(v)}).catch(()=>{});void api<{items:Array<{id:string;itag:number;title:string;artist:string;bytes:number;length:number;complete:boolean}>}>('cache/items').then(v=>setCachedItems(v.items||[])).catch(()=>setCachedItems([]))}},[settings]);
   function updateFeatures(patch: Partial<Features>) {
-    const next={...defaultFeatures,...features,...patch};setFeatures(next);
+    const next={...defaultFeatures,...features,...patch,crossfadeSeconds:0};setFeatures(next);
     if(patch.playerMode)setFocusedFull(patch.playerMode==="full");
     void api("preferences",next,"PUT").catch(fail);
   }
