@@ -13,14 +13,22 @@ test('full player is a focused view and can return to browsing without changing 
 });
 
 test('pause and Stop during crossfade cancel both ramps and delayed callbacks',async({page})=>{
- test.skip(true,'BLOCKED: fixture reproduced [true,false] for both audio.paused values after Pause; crossfade is disabled pending a fix.');
  const crossfade=async(target:import('@playwright/test').Page,action:'Pause'|'Stop')=>{
   const fixture=await gaplessFixture(target);
   await target.route('**/api/preferences',route=>route.fulfill({json:{version:1,hiddenShelves:[],hideVideos:false,musicOnly:false,theme:'system',font:'system',reduceMotion:false,playerMode:'full',language:'id',crossfadeSeconds:1,audioCacheBytes:536870912,imageCacheBytes:134217728}}));
-  try{await target.goto('/');await target.getByRole('button',{name:'Putar',exact:true}).click();await expect.poll(()=>fixture.starts.length).toBe(1);await expect.poll(()=>target.locator('audio').nth(1).evaluate(a=>a.readyState)).toBeGreaterThanOrEqual(3);await target.locator('audio[data-active="true"]').evaluate(a=>{a.currentTime=1.9;a.dispatchEvent(new Event('timeupdate'))});await expect.poll(()=>target.locator('audio[data-active="false"]').evaluate(a=>!a.paused)).toBe(true);await target.getByRole('button',{name:action,exact:true}).click();await target.waitForTimeout(1200);expect(await Promise.all([0,1].map(i=>target.locator('audio').nth(i).evaluate(a=>a.paused)))).toEqual([true,true]);expect(fixture.starts).toHaveLength(1);await expect(target.locator('.player-track strong')).toHaveText('Gapless A');if(action==='Stop')await expect.poll(()=>target.locator('audio[data-active="true"]').evaluate(a=>a.currentTime)).toBe(0)}finally{await fixture.close()}
+  try{await target.goto('/');await target.getByRole('button',{name:'Putar',exact:true}).click();await expect.poll(()=>fixture.starts.length).toBe(1);await expect.poll(()=>target.locator('audio').nth(1).evaluate(a=>a.readyState)).toBeGreaterThanOrEqual(3);await target.locator('audio[data-active="true"]').evaluate(a=>{a.currentTime=1.9;a.dispatchEvent(new Event('timeupdate'))});await expect.poll(()=>target.locator('audio[data-active="false"]').evaluate(a=>!a.paused)).toBe(true);await target.getByRole('button',{name:action,exact:true}).click();await target.locator('audio[data-active="true"]').evaluate(a=>a.dispatchEvent(new Event('timeupdate')));await target.waitForTimeout(1200);expect(await Promise.all([0,1].map(i=>target.locator('audio').nth(i).evaluate(a=>a.paused)))).toEqual([true,true]);expect(fixture.starts).toHaveLength(1);await expect(target.locator('.player-track strong')).toHaveText('Gapless A');if(action==='Stop')await expect.poll(()=>target.locator('audio[data-active="true"]').evaluate(a=>a.currentTime)).toBe(0)}finally{await fixture.close()}
  };
  await crossfade(page,'Pause');
  const second=await page.context().newPage();try{await crossfade(second,'Stop')}finally{await second.close()}
+});
+
+test('seek and manual Next cancel an active crossfade without ghost audio',async({page})=>{
+ const cancel=async(target:import('@playwright/test').Page,action:'seek'|'next')=>{
+  const f=await gaplessFixture(target);
+  await target.route('**/api/preferences',route=>route.fulfill({json:{version:1,hiddenShelves:[],hideVideos:false,musicOnly:false,theme:'system',font:'system',reduceMotion:false,playerMode:'full',language:'id',crossfadeSeconds:1,audioCacheBytes:536870912,imageCacheBytes:134217728}}));
+  try{await target.goto('/');await target.getByRole('button',{name:'Putar',exact:true}).click();await expect.poll(()=>f.starts.length).toBe(1);await expect.poll(()=>target.locator('audio').nth(1).evaluate(a=>a.readyState)).toBeGreaterThanOrEqual(3);await target.locator('audio[data-active="true"]').evaluate(a=>{a.currentTime=2;a.dispatchEvent(new Event('timeupdate'))});await expect.poll(()=>target.locator('audio[data-active="false"]').evaluate(a=>!a.paused)).toBe(true);if(action==='seek'){await target.locator('[role="slider"]').first().focus();await target.keyboard.press('Home')}else await target.getByRole('button',{name:'Lagu berikutnya'}).click();await expect.poll(()=>target.locator('audio').evaluateAll(es=>es.every(a=>a.paused||a.dataset.active==='true'))).toBe(true);await target.waitForTimeout(300);expect(await target.locator('audio').evaluateAll(es=>es.map(a=>a.paused))).toEqual(action==='seek'?[false,true]:[true,false]);await expect(target.locator('.player-track strong')).toHaveText(action==='seek'?'Gapless A':'Gapless B');if(action==='seek')await expect.poll(()=>target.locator('audio[data-active="true"]').evaluate(a=>a.currentTime)).toBeLessThan(1)}finally{await f.close()}
+ };
+ await cancel(page,'seek');const second=await page.context().newPage();try{await cancel(second,'next')}finally{await second.close()}
 });
 
 test('lyric provider changes discard stale replies and embedded import preserves timing',async({page})=>{
