@@ -10,8 +10,9 @@ import (
 )
 
 type Store struct {
-	Dir string
-	mu  sync.Mutex
+	Dir         string
+	mu          sync.Mutex
+	restoreHook func(boundary, name string) error
 }
 
 func New(dir string) (*Store, error) {
@@ -25,12 +26,19 @@ func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	return &Store{Dir: dir}, nil
+	s := &Store{Dir: dir}
+	if err := s.recoverBackupRestore(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Store) Read(name string, dest any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.rejectPendingBackupRestore(); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(filepath.Join(s.Dir, name))
 	if err != nil {
 		return err
@@ -41,6 +49,9 @@ func (s *Store) Read(name string, dest any) error {
 func (s *Store) Write(name string, value any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.rejectPendingBackupRestore(); err != nil {
+		return err
+	}
 	b, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
@@ -51,6 +62,12 @@ func (s *Store) Write(name string, value any) error {
 func (s *Store) WriteBatch(values map[string]any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if isBackupRestoreBatch(values) {
+		return s.writeBackupRestoreBatch(values)
+	}
+	if err := s.rejectPendingBackupRestore(); err != nil {
+		return err
+	}
 	old := make(map[string][]byte, len(values))
 	missing := map[string]bool{}
 	for name := range values {
@@ -124,7 +141,7 @@ func (s *Store) atomicWrite(name string, b []byte) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(s.Dir, name))
+	return durableRename(tmp, filepath.Join(s.Dir, name))
 }
 
 func (s *Store) State() (model.State, error) {

@@ -125,6 +125,18 @@ func (s *ListeningHistoryStore) Import(b []byte) error {
 		s.data = old
 		return err
 	}
+	data, err := json.Marshal(s.data)
+	if err != nil {
+		s.data = old
+		return err
+	}
+	if err = sealBackupJournal(filepath.Dir(s.path), s.path, data); err != nil {
+		s.data = old
+		if recoveryErr := recoverBackupJournal(filepath.Dir(s.path)); recoveryErr != nil {
+			return errors.Join(err, recoveryErr)
+		}
+		return err
+	}
 	return nil
 }
 
@@ -136,13 +148,5 @@ func (s *ListeningHistoryStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err = os.WriteFile(tmp, b, 0600); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicStoreFile(s.path, b)
 }
