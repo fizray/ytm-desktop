@@ -44,3 +44,12 @@ Usage limit interrupted the prior final gates, leaving backend pin and UI regres
 - Go test/vet, frontend 11 unit/build, native smoke 4/4 lulus; EXE build/bin/ytmusic-desktop-roadmap-final.exe SHA256 8044CFC0070D8B341AF69E7C898E6790CFCADD47D24311B55C833C457EF5740B. Native result artifacts/roadmap-native-2026-11-09T090057-193Z-19284.json.
 - Browser run artifacts/final-playwright-complete.json: 50 pass, 3 skip, 1 failed lyrics fixture due to track change; targeted corrected case passed separately. Do not claim a single all-green suite. Crossfade tests and stale pin logout test remain skipped.
 - Remaining: exclusive render failure 0x80070057; crossfade cancellation [true,false] disabled; language coverage partial; Spotify/Tidal/community motion adapters unsupported; live-account/provider checks pending; backup crash atomicity absent. These are not DONE.
+
+## Retry berikutnya 2026-11-09
+
+- Pin logout fixture 1f1a78e lulus 3/3; account-backed proof tetap menunggu akun terisolasi yang diotorisasi.
+- WASAPI: f794433 memperbaiki flag buffer senyap, 6e7ce30 memperbaiki CLSID sink, 6d14434 membatasi cleanup FFmpeg, 306acaf memperbaiki pointer COM untuk vet, ee62e23 membatasi ukuran buffer. Dua fixture senyap mengirim 16.800 frame dan reacquire endpoint. Backend kontrol ada (7e03ec7, ca093db), namun draft UI dikembalikan setelah fixture awal tidak merender; artefak disimpan pada artifacts/native-audio-unverified.
+- Crossfade: 0fd1745 lulus gate awal, tetapi reproduksi berikutnya 1/3 pass 2/3 fail dengan waktu yang belum terkontrol; 22e41e0 mengkarantina fade dan menjaga gapless. Jangan melaporkan crossfade sebagai DONE.
+- eadf4cc memperluas bahasa English; b20d964 menambah Community Canvas (live manifest GET 200 dan clip HEAD video/mp4 200); 48b6b59 menambah journal restore. Spotify/Tidal tetap unsupported di produk.
+- Go test/vet, frontend unit/build, dan native fixture smoke 4/4 lulus. Browser final-circuit: 52 pass / 3 skip / 1 gagal fixture mode; 0342902 memperbaiki fixture dan rerun mode/fullscreen 2/2 lulus. Tidak ada klaim satu suite full hijau.
+- Binary build/bin/ytmusic-desktop-retry.exe SHA256 670AF8903A6DA86150C824B8A99022C40986A4132F0F7CC11DADB2C61B5E151B. Selesaikan UI exclusive dan buktikan lifecycle/physical output sebelum AUD11 DONE; buktikan account-backed pins sebelum LIB09 DONE.

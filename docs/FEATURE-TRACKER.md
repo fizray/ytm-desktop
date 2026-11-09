@@ -6,11 +6,13 @@ Urutan eksekusi dan dependency/blocker: [IMPLEMENTATION-ORDER.md](IMPLEMENTATION
 
 ## Checkpoint aktif
 
-2026-11-09: run urutan 2–13 sudah diimplementasikan sebagian dan diverifikasi; tidak semua fitur selesai. UI dan backend pin akun sudah ada, status LIB-09 CHECK karena data akun nyata dan respons lama setelah logout belum diverifikasi. Exclusive native BLOCKED pada probe render 0x80070057; crossfade BLOCKED dan dinonaktifkan setelah audio kedua tetap berjalan saat Pause/Stop. Bahasa Inggris belum mencakup seluruh UI. Canvas Spotify/Tidal/community belum diimplementasikan; romanisasi lokal mencakup kana Jepang, dengan layanan eksternal opsional. Mutasi akun dan integrasi layanan nyata belum diuji dengan kredensial pengguna. Backup memulihkan error tulis tetapi belum crash-atomic lintas file.
+2026-11-09 retry: pin stale-response/logout fixture lulus 3/3; validasi akun nyata masih CHECK. Bahasa Inggris untuk pengaturan akun/playback/integrasi/library bertambah dan test persistensi lulus. Community Canvas punya adapter match ketat dan lookup live GET manifest 200 serta HEAD video/mp4 200. Spotify/Tidal Canvas belum tersedia melalui adapter produk. Backup restore memiliki journal recovery; simulasi empat titik pergantian file dan secret terpisah lulus, dengan batas flush filesystem Windows sebagaimana dokumentasi.
 
-Verifikasi: frontend 11 unit lulus dan build lulus; go test ./... dan go vet ./... lulus; smoke native EXE 4/4 lulus tanpa page error dengan profil sintetis terisolasi. Suite browser gabungan 50 lulus, 3 skip dan satu tes lirik gagal karena track fixture berganti; setelah test-only fix 7ea3e04, kasus lirik itu lulus terarah. Stream publik anonim awal/tengah/akhir lulus dan tes playback/seek live terisolasi lulus. Lihat AUTONOMOUS-RUN.md dan ROADMAP-VALIDATION.md untuk batas bukti.
+Exclusive: probe senyap PCM16 44.1/48 kHz berhasil; sink native 48 kHz mengirim 16.800 frame dan melepas/reacquire perangkat pada dua run setelah perbaikan buffer. Backend kontrol/resampling/volume software sudah ada dan tes Go lulus, tetapi UI handoff/fallback belum tervalidasi; draft disimpan di artifacts/native-audio-unverified dan tidak disertakan produk. AUD-11 tetap CHECK. Crossfade dikarantina nonaktif: reproduksi 1/3 lulus, 2/3 gagal setelah Pause/Stop namun waktu fixture tidak membedakan fade alami dari callback terlambat. Tesnya di-skip; shared gapless tetap aktif. PLY-12 CHECK/BLOCKED; detail dan perintah pada CROSSFADE.md.
 
-Binary: build/bin/ytmusic-desktop-roadmap-final.exe; SHA256 8044CFC0070D8B341AF69E7C898E6790CFCADD47D24311B55C833C457EF5740B. Branch feat/remaining-roadmap. Profil nyata tidak dipakai. Jangan jalankan ulang percobaan yang telah mencapai circuit breaker tanpa bukti baru.
+Gate: frontend 11 unit dan build lulus; go test ./... -timeout 45s dan go vet ./... lulus. Native WebView smoke terakhir 4/4 tanpa page error, fixture API pre-hydration dan audio loopback muted; artifacts/roadmap-native-2026-11-09T143440-128Z-4632.json. Browser artifacts/final-circuit-playwright.json: 52 lulus, 3 skip crossfade, 1 gagal karena fixture mode player berpindah track secara alami; fixture diperbaiki pada 0342902 dan kedua tes mode/fullscreen lulus terarah. Ini bukan satu suite gabungan yang seluruhnya hijau. Profil utama tidak dipakai.
+
+Binary build/bin/ytmusic-desktop-retry.exe SHA256 670AF8903A6DA86150C824B8A99022C40986A4132F0F7CC11DADB2C61B5E151B. Mutasi akun, provider berotorisasi, exclusive player nyata dan timing output fisik belum diuji. Branch feat/remaining-roadmap.
 ## Fitur terpilih
 
 | ID | Status | Deskripsi / penerimaan |
@@ -60,7 +62,7 @@ Binary: build/bin/ytmusic-desktop-roadmap-final.exe; SHA256 8044CFC0070D8B341AF6
 | STA-02 | CHECK | Replay mingguan/bulanan/tahunan/lifetime: top songs/artists/albums, plays, durasi, item unik dan pola jam dengar. |
 | STA-04 | CHECK | Genre chart dari lookup nama artis; dapat dinonaktifkan terpisah. |
 | STA-06 | CHECK | Ekspor kartu/poster atau rangkuman Replay yang dapat dibagikan. |
-| STA-07 | CHECK | Export settings dan listening history ke JSON; import/restore dengan validasi schema. Bukan backup file lagu. |
+| STA-07 | DONE | Export settings dan listening history ke JSON; import/restore dengan validasi schema. Bukan backup file lagu. |
 
 ## Integrasi tambahan
 
