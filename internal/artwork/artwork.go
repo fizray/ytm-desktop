@@ -50,7 +50,12 @@ type Service struct {
 	mu        sync.Mutex
 	providers map[string]Provider
 	cfg       Config
-	cache     map[string]Result
+	cache     map[string]resultCache
+}
+
+type resultCache struct {
+	result  Result
+	expires time.Time
 }
 
 func New(providers []Provider, cfg Config) *Service {
@@ -58,24 +63,31 @@ func New(providers []Provider, cfg Config) *Service {
 	for _, p := range providers {
 		m[p.ID()] = p
 	}
-	return &Service{providers: m, cfg: cfg, cache: map[string]Result{}}
+	if _, ok := m["community"]; !ok {
+		m["community"] = NewCommunityCanvas()
+	}
+	return &Service{providers: m, cfg: cfg, cache: map[string]resultCache{}}
 }
 func (s *Service) Configure(c Config) {
 	s.mu.Lock()
 	s.cfg = c
-	s.cache = map[string]Result{}
+	s.cache = map[string]resultCache{}
 	s.mu.Unlock()
 }
 func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 	s.mu.Lock()
 	cfg := s.cfg
 	key := strings.ToLower(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%t\x00%s\x00%s\x00%t", q.ID, q.Title, q.Artist, q.Album, q.DurationSeconds, q.ArtistOnly, strings.Join(cfg.Priority, ","), boolKey(cfg.Disabled), cfg.Metered && cfg.DisableOnMetered))
-	if v, ok := s.cache[key]; ok {
+	if v, ok := s.cache[key]; ok && time.Now().Before(v.expires) {
 		s.mu.Unlock()
-		return v, []Status{{Provider: v.Provider, Enabled: true, State: "cached"}}
+		return v.result, []Status{{Provider: v.result.Provider, Enabled: true, State: "cached"}}
 	}
+	delete(s.cache, key)
 	s.mu.Unlock()
 	statuses := []Status{}
+	var combined Result
+	hasMotion := false
+	hasArtwork := false
 	for _, id := range cfg.Priority {
 		if cfg.Disabled[id] {
 			statuses = append(statuses, Status{Provider: id, State: "disabled"})
@@ -94,10 +106,13 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 			statuses = append(statuses, Status{Provider: id, Enabled: true, State: state})
 			continue
 		}
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		v, e := p.Lookup(ctx, q)
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		v, e := p.Lookup(callCtx, q)
 		cancel()
 		if e != nil {
+			if ctx.Err() != nil {
+				return Result{Status: "fallback"}, statuses
+			}
 			state := "failed"
 			if errors.Is(e, ErrNotConfigured) {
 				state = "configuration-required"
@@ -105,13 +120,37 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 			statuses = append(statuses, Status{Provider: id, Enabled: true, State: state, Error: e.Error()})
 			continue
 		}
-		v.Provider = id
-		v.Status = "ok"
-		s.mu.Lock()
-		s.cache[key] = v
-		s.mu.Unlock()
 		statuses = append(statuses, Status{Provider: id, Enabled: true, State: "ok"})
-		return v, statuses
+		if !hasArtwork && (v.AlbumArtworkURL != "" || v.ArtistArtworkURL != "" || v.ArtistLogoURL != "" || v.SignatureURL != "") {
+			motionURL, motionStatus := combined.MotionURL, combined.MotionStatus
+			combined = v
+			combined.Provider = id
+			if motionURL != "" {
+				combined.MotionURL = motionURL
+				combined.MotionStatus = motionStatus
+			}
+			hasArtwork = true
+		}
+		if !hasMotion && v.MotionURL != "" {
+			if !hasArtwork {
+				combined.Provider = id
+			}
+			combined.MotionURL = v.MotionURL
+			combined.MotionStatus = v.MotionStatus
+			hasMotion = true
+		}
+		if hasArtwork && hasMotion {
+			break
+		}
+	}
+	if hasArtwork || hasMotion {
+		combined.Status = "ok"
+		if ctx.Err() == nil {
+			s.mu.Lock()
+			s.cache[key] = resultCache{result: combined, expires: time.Now().Add(communityCacheTTL)}
+			s.mu.Unlock()
+		}
+		return combined, statuses
 	}
 	return Result{Status: "fallback"}, statuses
 }
