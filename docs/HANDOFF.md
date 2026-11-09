@@ -1,3 +1,7 @@
+# Handoff aktif
+
+Pekerjaan dihentikan pada 2026-11-09. Gunakan [RESUME-HANDOFF.md](RESUME-HANDOFF.md) dan checkpoint aktif [FEATURE-TRACKER.md](FEATURE-TRACKER.md) untuk melanjutkan. Catatan di bawah adalah riwayat yang telah digantikan.
+
 # Checkpoint fitur lanjutan — 2026-11-08
 
 Prioritas terbaru: IMPLEMENTATION-ORDER.md mengatur urutan dan blocker; lanjut PLY-06/PLY-10/RECOVERY-02, lalu spike exclusive dan fondasi cache/history. Urutan ini menggantikan rencana crossfade langsung pada catatan checkpoint lama. LIB-09 tetap terakhir.
