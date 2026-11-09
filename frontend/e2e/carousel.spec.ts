@@ -13,6 +13,7 @@ async function fixture(page:import('@playwright/test').Page){
     if(path==='/api/status')data={google:{connected:true,name:'QA'},lastfm:{configured:false,connected:false,paused:false,pending:0},history:{status:'fixture',message:'Fixture'},version:'test'};
     if(path==='/api/state'){if(route.request().method()==='PUT')state=route.request().postDataJSON();data=state;}
     if(path==='/api/browse')data={title:'Home',items:songs,shelves,personal:true};
+    if(path==='/api/listen-again/pins')data={known:false,items:[]};
     if(path==='/api/resolve')data={url:audio,duration:60,mime:'audio/mpeg'};
     if(path==='/api/playback/start')data={id:'fixture-play'};
     if(path==='/api/like')data={known:true,liked:false};
@@ -22,8 +23,11 @@ async function fixture(page:import('@playwright/test').Page){
 
 for(const width of [1440,900]){
   test(`Home carousel navigation, last item and playback context at ${width}px`,async({page})=>{
+    const pageErrors:string[]=[];
+    page.on('pageerror',error=>pageErrors.push(error.stack||error.message));
     await page.setViewportSize({width,height:940});
     await fixture(page);await page.goto('/');
+    expect(pageErrors).toEqual([]);
     const shelf=page.getByRole('region',{name:'Listen again',exact:true});
     const row=shelf.locator('.shelf-track');
     await expect(shelf.locator('.music-card')).toHaveCount(20);
