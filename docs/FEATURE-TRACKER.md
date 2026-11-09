@@ -2,61 +2,64 @@
 
 Acuan: IMPLEMENTATION-BRIEF.md dan BITCHORD-NEXT.md. TODO belum dikerjakan; DOING aktif; CHECK implementasi ada, validasi belum lengkap; DONE implementasi dan bukti cek tercatat.
 
-Urutan eksekusi dan dependency/blocker: [IMPLEMENTATION-ORDER.md](IMPLEMENTATION-ORDER.md). Tidak ada blocker runtime baru yang terkonfirmasi untuk seluruh pekerjaan; daftar TECH/EXT memisahkan pembuktian teknis dan penerimaan eksternal dari dependency internal.
+Urutan eksekusi dan dependency/blocker: [IMPLEMENTATION-ORDER.md](IMPLEMENTATION-ORDER.md). Blocker dan penerimaan yang tersisa tercatat pada checkpoint aktif; jangan menafsirkan build sukses sebagai seluruh fitur DONE.
 
 ## Checkpoint aktif
 
-2026-11-08: PLY-03/04 selesai implementasi dan validasi. Urutan 1 (PLY-06, PLY-10 dan RECOVERY-02) selesai implementasi dan regresi fixture pada sesi lanjutan. Lalu spike native exclusive sebelum desain crossfade final; cache/history lokal dimulai lebih awal. Urutan lengkap di IMPLEMENTATION-ORDER.md. INT-07 belum dimulai. Metadata Impeccable dihapus; tidak dipakai lagi. LIB-09 wajib paling akhir. Branch feat/remaining-roadmap menyimpan baseline dan increment terverifikasi; run urutan 2–13 aktif, lihat AUTONOMOUS-RUN.md. Binary terbaru: build/bin/ytmusic-desktop-features.exe.
+2026-11-09: run urutan 2–13 sudah diimplementasikan sebagian dan diverifikasi; tidak semua fitur selesai. UI dan backend pin akun sudah ada, status LIB-09 CHECK karena data akun nyata dan respons lama setelah logout belum diverifikasi. Exclusive native BLOCKED pada probe render 0x80070057; crossfade BLOCKED dan dinonaktifkan setelah audio kedua tetap berjalan saat Pause/Stop. Bahasa Inggris belum mencakup seluruh UI. Canvas Spotify/Tidal/community belum diimplementasikan; romanisasi lokal mencakup kana Jepang, dengan layanan eksternal opsional. Mutasi akun dan integrasi layanan nyata belum diuji dengan kredensial pengguna. Backup memulihkan error tulis tetapi belum crash-atomic lintas file.
 
+Verifikasi: frontend 11 unit lulus dan build lulus; go test ./... dan go vet ./... lulus; smoke native EXE 4/4 lulus tanpa page error dengan profil sintetis terisolasi. Suite browser gabungan 50 lulus, 3 skip dan satu tes lirik gagal karena track fixture berganti; setelah test-only fix 7ea3e04, kasus lirik itu lulus terarah. Stream publik anonim awal/tengah/akhir lulus dan tes playback/seek live terisolasi lulus. Lihat AUTONOMOUS-RUN.md dan ROADMAP-VALIDATION.md untuk batas bukti.
+
+Binary: build/bin/ytmusic-desktop-roadmap-final.exe; SHA256 8044CFC0070D8B341AF69E7C898E6790CFCADD47D24311B55C833C457EF5740B. Branch feat/remaining-roadmap. Profil nyata tidak dipakai. Jangan jalankan ulang percobaan yang telah mencapai circuit breaker tanpa bukti baru.
 ## Fitur terpilih
 
 | ID | Status | Deskripsi / penerimaan |
 |---|---|---|
-| CAT-04 | TODO | Saran pencarian/typeahead sebelum query selesai diketik. |
-| CAT-05 | TODO | Riwayat kata pencarian lokal. |
-| CAT-06 | TODO | Halaman artis: top songs, album, single/EP dan discography. |
-| CAT-11 | TODO | Personalisasi Home: pilih shelf yang ditampilkan dan sembunyikan video atau kategori tertentu. |
-| CAT-12 | TODO | Prefer music-only: cari/pakai versi audio dari item music video. |
-| CAT-13 | TODO | Info lagu tambahan: album, tahun/tanggal rilis serta jumlah views/likes/comments jika tersedia. |
-| LIB-04 | TODO | Tambah/hapus album atau release dari library. |
-| LIB-05 | TODO | Pengelolaan playlist lengkap: buat, atur privacy, ganti nama dan hapus playlist milik sendiri. |
-| LIB-08 | TODO | Mengubah urutan lagu dalam playlist akun; berbeda dari reorder antrean sementara. |
-| LIB-09 | TODO | TERAKHIR: Baca pin Listen again dari akun YouTube Music untuk akses cepat di sidebar/library, mengikuti identitas/urutan dari layanan. |
-| LIB-10 | TODO | Sorting library dan daftar lagu; pilihan list/grid untuk local music dan downloads. |
+| CAT-04 | CHECK | Saran pencarian/typeahead sebelum query selesai diketik. |
+| CAT-05 | CHECK | Riwayat kata pencarian lokal. |
+| CAT-06 | CHECK | Halaman artis: top songs, album, single/EP dan discography. |
+| CAT-11 | CHECK | Personalisasi Home: pilih shelf yang ditampilkan dan sembunyikan video atau kategori tertentu. |
+| CAT-12 | CHECK | Prefer music-only: cari/pakai versi audio dari item music video. |
+| CAT-13 | CHECK | Info lagu tambahan: album, tahun/tanggal rilis serta jumlah views/likes/comments jika tersedia. |
+| LIB-04 | CHECK | Tambah/hapus album atau release dari library. |
+| LIB-05 | CHECK | Pengelolaan playlist lengkap: buat, atur privacy, ganti nama dan hapus playlist milik sendiri. |
+| LIB-08 | CHECK | Mengubah urutan lagu dalam playlist akun; berbeda dari reorder antrean sementara. |
+| LIB-09 | CHECK | TERAKHIR: Baca pin Listen again dari akun YouTube Music untuk akses cepat di sidebar/library, mengikuti identitas/urutan dari layanan. |
+| LIB-10 | CHECK | Sorting library dan daftar lagu; pilihan list/grid untuk local music dan downloads. |
 | PLY-03 | DONE | Shuffle/Mix untuk mengacak urutan, termasuk mulai collection dalam mode shuffle. |
 | PLY-04 | DONE | Repeat off/all/one. |
 | PLY-06 | DONE | Antrean bertingkat: konteks album/playlist, tambahan manual, kemudian autoplay; tambahan manual bertahan saat konteks berganti. |
 | PLY-10 | DONE | Hindari rekomendasi lagu yang sudah disarankan/diputar pada sesi ini. |
-| PLY-12 | TODO | Crossfade dengan durasi yang dapat diatur, sampai 12 detik pada referensi. |
+| PLY-12 | CHECK | Crossfade dengan durasi yang dapat diatur, sampai 12 detik pada referensi. |
 | AUD-11 | CHECK | Output exclusive Windows dengan status jalur output, format dan volume yang jelas; bit-perfect hanya jika kondisi nyata mendukung. |
 | AUD-12 | CHECK | Panel nerd/stats: source, codec, bitrate, sample rate, channel/bit depth, format output, exclusive dan pemrosesan aktif. |
 | LYR-01 | CHECK | Panel lirik line-synced dan current-line strip, dengan plain lyrics sebagai fallback. |
 | LYR-02 | CHECK | Word/syllable highlighting, dengan opsi memprioritaskan provider yang memiliki timing tersebut. |
 | LYR-04 | CHECK | Multi-provider lirik: urutan prioritas, enable/disable, pilihan manual dan status sumber gagal. |
 | LYR-06 | CHECK | Klik baris lirik untuk seek dan atur offset lirik maju/mundur. |
-| LYR-08 | TODO | Terjemahan lirik on demand dengan toggle original/terjemahan dan bahasa tujuan. |
-| LYR-09 | TODO | Romanization/transliterasi lirik ke aksara Latin dengan toggle terpisah. |
-| LYR-12 | TODO | Animasi ala Apple Music, fokus baris aktif, opsi blur baris tidak aktif dan reduce animation. |
-| LYR-13 | TODO | Pilih kutipan lirik lalu ekspor/salin kartu gambar bersama cover art. |
-| LYR-14 | TODO | Membaca embedded lyrics pada file lokal/download yang memiliki metadata lirik. |
-| ART-01 | TODO | Palet seluruh aplikasi mengikuti artwork, termasuk halaman, header, navigasi, panel dan bar playback; pertahankan kontras. |
+| LYR-08 | CHECK | Terjemahan lirik on demand dengan toggle original/terjemahan dan bahasa tujuan. |
+| LYR-09 | CHECK | Romanization/transliterasi lirik ke aksara Latin dengan toggle terpisah. |
+| LYR-12 | CHECK | Animasi ala Apple Music, fokus baris aktif, opsi blur baris tidak aktif dan reduce animation. |
+| LYR-13 | CHECK | Pilih kutipan lirik lalu ekspor/salin kartu gambar bersama cover art. |
+| LYR-14 | CHECK | Membaca embedded lyrics pada file lokal/download yang memiliki metadata lirik. |
+| ART-01 | CHECK | Palet seluruh aplikasi mengikuti artwork, termasuk halaman, header, navigasi, panel dan bar playback; pertahankan kontras. |
 | ART-02 | CHECK | Theme mode dan pilihan font. |
-| ART-03 | TODO | Backdrop dari cover dan material liquid glass/blur yang fungsional, ringan dan tetap terbaca. |
-| ART-04 | TODO | Animated canvas/motion cover dengan pilihan sumber Apple Music, Spotify, Tidal/community, prioritas dan pembatasan koneksi metered. |
-| ART-06 | TODO | Foto, logo dan warna artis dari halaman publik Apple Music. |
-| ART-09 | TODO | Artist signatures/logo melalui endpoint API yang dapat dikonfigurasi. |
-| ART-10 | TODO | Cover full-bleed, player penuh/fullscreen dan artwork dengan kualitas asli tertinggi yang tersedia; toggle detail album/playlist. |
+| ART-03 | CHECK | Backdrop dari cover dan material liquid glass/blur yang fungsional, ringan dan tetap terbaca. |
+| ART-04 | CHECK | Animated canvas/motion cover dengan pilihan sumber Apple Music, Spotify, Tidal/community, prioritas dan pembatasan koneksi metered. |
+| ART-06 | CHECK | Foto, logo dan warna artis dari halaman publik Apple Music. |
+| ART-09 | CHECK | Artist signatures/logo melalui endpoint API yang dapat dikonfigurasi. |
+| ART-10 | CHECK | Cover full-bleed, player penuh/fullscreen dan artwork dengan kualitas asli tertinggi yang tersedia; toggle detail album/playlist. |
 | ART-12 | CHECK | Reduce motion/effects dan blur untuk aksesibilitas serta penggunaan CPU/GPU lebih ringan. |
 | ART-15 | CHECK | Dua mode player: penuh seperti YouTube Music dengan Up next/Lyrics; ringkas seperti Spotify dengan sidebar Now Playing. Bar kontrol bawah bersama selalu tersedia. |
-| ART-16 | TODO | Bahasa aplikasi yang dapat dipilih; lirik terjemahan bisa mengikuti bahasa tersebut. |
+| ART-16 | CHECK | Bahasa aplikasi yang dapat dipilih; lirik terjemahan bisa mengikuti bahasa tersebut. |
 | DWN-09 | CHECK | Cache disk audio/gambar yang dipakai ulang saat streaming: max size, pemakaian disk, clear terpisah dan opsi melihat cached songs. |
-| INT-03 | TODO | Discord Rich Presence: metadata/progress, pilihan activity/status, informasi kualitas dan tombol. |
-| INT-06 | TODO | ListenBrainz playing-now/listen submission. |
-| INT-07 | TODO | Pengaturan scrobble: minimum durasi, ambang waktu/persentase dan primary artist only. |
+| INT-03 | CHECK | Discord Rich Presence: metadata/progress, pilihan activity/status, informasi kualitas dan tombol. |
+| INT-06 | CHECK | ListenBrainz playing-now/listen submission. |
+| INT-07 | CHECK | Pengaturan scrobble: minimum durasi, ambang waktu/persentase dan primary artist only. |
 | STA-01 | CHECK | Pencatatan waktu dengar/plays lokal di perangkat, terpisah dari history Google dan Last.fm. |
-| STA-02 | TODO | Replay mingguan/bulanan/tahunan/lifetime: top songs/artists/albums, plays, durasi, item unik dan pola jam dengar. |
-| STA-04 | TODO | Genre chart dari lookup nama artis; dapat dinonaktifkan terpisah. |
-| STA-06 | TODO | Ekspor kartu/poster atau rangkuman Replay yang dapat dibagikan. |
+| STA-02 | CHECK | Replay mingguan/bulanan/tahunan/lifetime: top songs/artists/albums, plays, durasi, item unik dan pola jam dengar. |
+| STA-04 | CHECK | Genre chart dari lookup nama artis; dapat dinonaktifkan terpisah. |
+| STA-06 | CHECK | Ekspor kartu/poster atau rangkuman Replay yang dapat dibagikan. |
 | STA-07 | CHECK | Export settings dan listening history ke JSON; import/restore dengan validasi schema. Bukan backup file lagu. |
 
 ## Integrasi tambahan
