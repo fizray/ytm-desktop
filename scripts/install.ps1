@@ -39,10 +39,12 @@ if ($QaRoot) {
     $shortcutDirectory = Join-Path $qaDirectory 'StartMenu'
 }
 
+$installDirectory = [IO.Path]::GetFullPath($installDirectory)
+$shortcutDirectory = [IO.Path]::GetFullPath($shortcutDirectory)
 New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
 New-Item -ItemType Directory -Path $shortcutDirectory -Force | Out-Null
 
-$installedBinary = Join-Path $installDirectory 'ytmd.exe'
+$installedBinary = [IO.Path]::GetFullPath((Join-Path $installDirectory 'ytmd.exe'))
 Copy-Item -LiteralPath $binary -Destination $installedBinary -Force
 Copy-Item -LiteralPath (Join-Path $noticeRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $installDirectory 'THIRD_PARTY_NOTICES.md') -Force
 

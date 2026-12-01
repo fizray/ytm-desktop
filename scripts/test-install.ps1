@@ -1,8 +1,8 @@
 param([string]$BinaryPath = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$qaDirectory = Join-Path $projectRoot ('artifacts/install-qa-' + [Guid]::NewGuid().ToString('N'))
-$source = if ($BinaryPath) { [IO.Path]::GetFullPath($BinaryPath) } else { Join-Path $projectRoot 'build/bin/ytmd.exe' }
+$qaDirectory = [IO.Path]::GetFullPath((Join-Path (Join-Path $projectRoot 'artifacts') ('install-qa-' + [Guid]::NewGuid().ToString('N'))))
+$source = if ($BinaryPath) { [IO.Path]::GetFullPath($BinaryPath) } else { [IO.Path]::GetFullPath((Join-Path $projectRoot 'build/bin/ytmd.exe')) }
 
 if (-not (Test-Path -LiteralPath $source)) {
     throw "Source binary not found: $source"
@@ -11,8 +11,9 @@ if (Get-NetTCPConnection -State Listen -LocalPort 34115 -ErrorAction SilentlyCon
     throw 'QA port 34115 is already in use'
 }
 
-New-Item -ItemType Directory -Path (Join-Path $qaDirectory 'profile') -Force | Out-Null
-$sentinel = Join-Path $qaDirectory 'profile/preserved.txt'
+$profileDirectory = Join-Path $qaDirectory 'profile'
+New-Item -ItemType Directory -Path $profileDirectory -Force | Out-Null
+$sentinel = Join-Path $profileDirectory 'preserved.txt'
 Set-Content -LiteralPath $sentinel -Value 'Keep application data'
 
 $childProcess = $null
@@ -44,14 +45,14 @@ try {
     if (-not $uninstallQaRejected) { throw 'uninstall.ps1 QA root safety check failed to reject outside path' }
 
     & "$PSScriptRoot/install.ps1" -BinaryPath $source -QaRoot $qaDirectory
-    $installed = Join-Path $qaDirectory 'ytmd/ytmd.exe'
-    $shortcutPath = Join-Path $qaDirectory 'StartMenu/ytmd.lnk'
+    $installed = [IO.Path]::GetFullPath((Join-Path (Join-Path $qaDirectory 'ytmd') 'ytmd.exe'))
+    $shortcutPath = [IO.Path]::GetFullPath((Join-Path (Join-Path $qaDirectory 'StartMenu') 'ytmd.lnk'))
     if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
         throw 'Installed binary differs'
     }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
-    if ($shortcut.TargetPath -ne $installed) {
-        throw 'Shortcut points elsewhere'
+    if ([IO.Path]::GetFullPath($shortcut.TargetPath) -ine $installed) {
+        throw "Shortcut points elsewhere: $($shortcut.TargetPath) != $installed"
     }
 
     $expectedNotices = @('THIRD_PARTY_NOTICES.md')
