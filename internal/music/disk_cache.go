@@ -16,11 +16,12 @@ import (
 const cacheChunkSize int64 = 1 << 20
 
 type DiskCache struct {
-	mu       sync.Mutex
-	root     string
-	maxBytes int64
-	pinned   map[string]int
-	items    map[string]CachedRendition
+	mu           sync.Mutex
+	root         string
+	maxBytes     int64
+	pinned       map[string]int
+	clearPending map[string]bool
+	items        map[string]CachedRendition
 }
 
 type CachedRendition struct {
@@ -40,7 +41,7 @@ func NewDiskCache(root string, maxBytes int64) (*DiskCache, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	c := &DiskCache{root: root, maxBytes: maxBytes, pinned: map[string]int{}, items: map[string]CachedRendition{}}
+	c := &DiskCache{root: root, maxBytes: maxBytes, pinned: map[string]int{}, clearPending: map[string]bool{}, items: map[string]CachedRendition{}}
 	if b, err := os.ReadFile(filepath.Join(root, "index.json")); err == nil {
 		if err := json.Unmarshal(b, &c.items); err != nil {
 			return nil, err
@@ -59,15 +60,24 @@ func (c *DiskCache) Pin(key string) func() {
 	c.mu.Lock()
 	c.pinned[key]++
 	c.mu.Unlock()
+	var once sync.Once
 	return func() {
-		c.mu.Lock()
-		if c.pinned[key] <= 1 {
-			delete(c.pinned, key)
-		} else {
-			c.pinned[key]--
-		}
-		_ = c.evictLocked()
-		c.mu.Unlock()
+		once.Do(func() {
+			c.mu.Lock()
+			if c.pinned[key] <= 1 {
+				delete(c.pinned, key)
+				if c.clearPending[key] {
+					if os.RemoveAll(filepath.Join(c.root, key)) == nil {
+						delete(c.clearPending, key)
+						delete(c.items, key)
+					}
+				}
+			} else {
+				c.pinned[key]--
+			}
+			_ = c.evictLocked()
+			c.mu.Unlock()
+		})
 	}
 }
 func (c *DiskCache) SetLimit(limit int64) error {
@@ -243,23 +253,33 @@ func min64(a, b int64) int64 {
 func (c *DiskCache) Clear() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := os.RemoveAll(c.root); err != nil {
+	entries, err := os.ReadDir(c.root)
+	if err != nil {
 		return err
 	}
-	c.items = map[string]CachedRendition{}
-	c.pinned = map[string]int{}
-	return os.MkdirAll(c.root, 0700)
+	for _, entry := range entries {
+		if c.pinned[entry.Name()] > 0 {
+			c.clearPending[entry.Name()] = true
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(c.root, entry.Name())); err != nil {
+			return err
+		}
+		delete(c.items, entry.Name())
+		delete(c.clearPending, entry.Name())
+	}
+	return c.saveIndexLocked()
 }
 
 func (c *DiskCache) Usage() (int64, int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var used int64
-	err := filepath.Walk(c.root, func(_ string, i os.FileInfo, e error) error {
+	err := filepath.Walk(c.root, func(p string, i os.FileInfo, e error) error {
 		if e != nil {
 			return e
 		}
-		if i.Mode().IsRegular() {
+		if i.Mode().IsRegular() && strings.HasSuffix(p, ".chunk") {
 			used += i.Size()
 		}
 		return nil
@@ -279,15 +299,13 @@ func (c *DiskCache) evictLocked() error {
 		if e != nil {
 			return e
 		}
-		if i.Mode().IsRegular() {
+		if i.Mode().IsRegular() && strings.HasSuffix(p, ".chunk") {
 			used += i.Size()
-			if strings.HasSuffix(p, ".chunk") {
-				key := filepath.Base(filepath.Dir(p))
-				if c.pinned[key] > 0 {
-					return nil
-				}
-				files = append(files, entry{p, i.Size(), i.ModTime()})
+			key := filepath.Base(filepath.Dir(p))
+			if c.pinned[key] > 0 {
+				return nil
 			}
+			files = append(files, entry{p, i.Size(), i.ModTime()})
 		}
 		return nil
 	})

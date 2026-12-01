@@ -1,14 +1,145 @@
 package app
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"ytmusic-desktop/internal/model"
 	"ytmusic-desktop/internal/music"
 )
+
+func TestBrowseForwardsShelfParams(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Music.HTTP = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["browseId"] != "FEmusic_artist_albums" || payload["params"] != "discography+token/=" {
+			t.Errorf("lost shelf params: %v", payload)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"contents":[]}`)), Header: make(http.Header)}, nil
+	})}
+	r := httptest.NewRequest("GET", "/api/browse?id=FEmusic_artist_albums&params=discography%2Btoken%2F%3D", nil)
+	r.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	b.Handler(nil).ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestAudioPreparationSelectsRecordingBeforeReporting(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	searches := 0
+	b.Music.HTTP = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		searches++
+		if !strings.Contains(r.URL.Path, "search") {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"contents":[{"musicShelfRenderer":{"contents":[{"musicTwoRowItemRenderer":{"title":{"simpleText":"Fixture"},"subtitle":{"simpleText":"Artist"},"navigationEndpoint":{"watchEndpoint":{"videoId":"audio_____1","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}}}}]}}]}`))}, nil
+	})}
+	request := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		b.Handler(nil).ServeHTTP(w, r)
+		return w
+	}
+	body := `{"id":"video_____1","title":"Fixture","artist":"Artist","kind":"song","musicVideoType":"MUSIC_VIDEO_TYPE_OMV"}`
+	if w := request("/api/playback/prepare", body); w.Code != 200 || searches != 0 || !strings.Contains(w.Body.String(), `"matched":false`) {
+		t.Fatal(w.Code, w.Body.String(), searches)
+	}
+	b.Features.MusicOnly = true
+	w := request("/api/playback/prepare", body)
+	var result struct {
+		Item    model.Item `json:"item"`
+		Matched bool       `json:"matched"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || !result.Matched || result.Item.ID != "audio_____1" {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+	if searches != 1 {
+		t.Fatal("expected one bounded preparation lookup", searches)
+	}
+	// Reporting must never silently substitute a recording after audio starts.
+	w = request("/api/playback/start", body)
+	if w.Code != 200 || b.play.Track.ID != "video_____1" || searches != 1 {
+		t.Fatal("report changed recording", w.Code, b.play, searches)
+	}
+	prepared, _ := json.Marshal(result.Item)
+	w = request("/api/playback/start", string(prepared))
+	if w.Code != 200 || b.play.Track.ID != "audio_____1" || searches != 1 {
+		t.Fatal("prepared recording lost", w.Code, b.play, searches)
+	}
+	if w := request("/api/playback/prepare", `{"id":"bad","kind":"song"}`); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestPlaybackTickCompletesAndRecordsHeardTime(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.play = &playSession{ID: "fixture-session", Track: model.Item{ID: "abcdefghijk", Title: "Song", Artist: "Artist", Kind: "song", Duration: 180}, Timestamp: time.Now().Unix(), Last: time.Now().Add(-5 * time.Second), Playing: true, Excluded: true}
+	h := b.Handler(nil)
+	r := httptest.NewRequest("POST", "/api/playback/tick", strings.NewReader(`{"id":"fixture-session","position":5,"playing":true}`))
+	r.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(w, r); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("playback tick deadlocked while reading preferences")
+	}
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	history := b.LocalHistory.Snapshot()
+	if len(history.Events) != 1 || history.Events[0].DurationSeconds != 5 {
+		t.Fatalf("heard time missing: %+v", history.Events)
+	}
+	for _, tc := range []struct {
+		body    string
+		elapsed time.Duration
+		heard   int64
+	}{
+		{`{"id":"fixture-session","position":8,"playing":false}`, 3 * time.Second, 8},
+		{`{"id":"fixture-session","position":8,"playing":true}`, 8 * time.Second, 8},
+		{`{"id":"fixture-session","position":100,"playing":true}`, 2 * time.Second, 8},
+		{`{"id":"fixture-session","position":101,"playing":true}`, time.Second, 9},
+	} {
+		b.mu.Lock()
+		b.play.Last = time.Now().Add(-tc.elapsed)
+		b.mu.Unlock()
+		r := httptest.NewRequest("POST", "/api/playback/tick", strings.NewReader(tc.body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() { h.ServeHTTP(w, r); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("playback transition deadlocked")
+		}
+		events := b.LocalHistory.Snapshot().Events
+		if w.Code != 200 || len(events) != 1 || events[0].DurationSeconds != tc.heard {
+			t.Fatalf("wrong heard time after %s: %d %+v", tc.body, w.Code, events)
+		}
+	}
+}
 
 type testTransport func(*http.Request) (*http.Response, error)
 

@@ -55,3 +55,62 @@ type ProviderFunc struct {
 
 func (p ProviderFunc) ID() string                                          { return p.id }
 func (p ProviderFunc) Lookup(c context.Context, t Track) (Document, error) { return p.fn(c, t) }
+
+func TestPreferWordsKeepsBestTimingAndProviderPriority(t *testing.T) {
+	for _, order := range [][]string{{"first", "second", "plain"}, {"plain", "first", "second"}} {
+		provider := func(id string, doc Document) Provider {
+			return ProviderFunc{id: id, fn: func(context.Context, Track) (Document, error) { return doc, nil }}
+		}
+		s := New([]Provider{provider("first", Document{Lines: []Line{{Start: time.Second, Text: "first"}}, Plain: "first"}), provider("second", Document{Lines: []Line{{Start: 2 * time.Second, Text: "second"}}, Plain: "second"}), provider("plain", Document{Plain: "plain"})}, Config{Priority: order, PreferWords: true})
+		d, _, err := s.Lookup(context.Background(), Track{Title: "Fixture"}, "")
+		if err != nil || d.Provider != "first" || len(d.Lines) != 1 {
+			t.Fatal("word preference lost best available timing/priority", d.Provider, len(d.Lines), err)
+		}
+	}
+}
+
+func TestParseLRCRejectsReversedWordTimingWithoutReorderingText(t *testing.T) {
+	lines := ParseLRC("[00:01.00]<00:02.00>First <00:01.50>second\n[00:04.00]<00:04.00>Valid <00:04.50>words")
+	if len(lines) != 2 || lines[0].Text != "First second" || len(lines[0].Words) != 0 || len(lines[1].Words) != 2 {
+		t.Fatal("invalid word timing should retain line text and valid next line", lines)
+	}
+}
+
+func TestManualProviderDoesNotReplaceAutomaticCache(t *testing.T) {
+	providers := []Provider{}
+	for _, id := range []string{"first", "manual"} {
+		id := id
+		providers = append(providers, ProviderFunc{id: id, fn: func(context.Context, Track) (Document, error) { return Document{Plain: id}, nil }})
+	}
+	s := New(providers, Config{Priority: []string{"first", "manual"}})
+	track := Track{Title: "Fixture"}
+	if _, _, err := s.Lookup(context.Background(), track, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	document, _, err := s.Lookup(context.Background(), track, "")
+	if err != nil || document.Provider != "first" {
+		t.Fatal("manual selection poisoned automatic lookup", document.Provider, err)
+	}
+}
+
+func TestReconfigurationCannotBeOverwrittenByOldLookup(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	first := ProviderFunc{id: "first", fn: func(context.Context, Track) (Document, error) {
+		close(started)
+		<-release
+		return Document{Plain: "old"}, nil
+	}}
+	second := ProviderFunc{id: "second", fn: func(context.Context, Track) (Document, error) { return Document{Plain: "new"}, nil }}
+	s := New([]Provider{first, second}, Config{Priority: []string{"first"}})
+	track := Track{Title: "Fixture"}
+	done := make(chan struct{})
+	go func() { _, _, _ = s.Lookup(context.Background(), track, ""); close(done) }()
+	<-started
+	s.Configure(Config{Priority: []string{"second"}})
+	close(release)
+	<-done
+	document, _, err := s.Lookup(context.Background(), track, "")
+	if err != nil || document.Provider != "second" {
+		t.Fatal("old lookup repopulated changed configuration", document.Provider, err)
+	}
+}

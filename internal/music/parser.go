@@ -123,14 +123,22 @@ func parseItem(v any, responsive bool) model.Item {
 	item.Artist = text(subtitleNode)
 	{
 		artists := []string{}
-		for _, rawRun := range arr(object(subtitleNode)["runs"]) {
-			run := object(rawRun)
-			_, _, _, pageType := endpoint(run["navigationEndpoint"])
-			if strings.Contains(pageType, "ARTIST") {
-				artists = append(artists, str(run["text"]))
+		metadataNodes := []any{subtitleNode}
+		if responsive {
+			for _, col := range arr(m["flexColumns"])[min(2, len(arr(m["flexColumns"]))):] {
+				metadataNodes = append(metadataNodes, nested(col, "musicResponsiveListItemFlexColumnRenderer", "text"))
 			}
-			if strings.Contains(pageType, "ALBUM") {
-				item.Album = str(run["text"])
+		}
+		for _, node := range metadataNodes {
+			for _, rawRun := range arr(object(node)["runs"]) {
+				run := object(rawRun)
+				_, _, _, pageType := endpoint(run["navigationEndpoint"])
+				if strings.Contains(pageType, "ARTIST") {
+					artists = append(artists, str(run["text"]))
+				}
+				if strings.Contains(pageType, "ALBUM") {
+					item.Album = str(run["text"])
+				}
 			}
 		}
 		if len(artists) > 0 {
@@ -188,6 +196,13 @@ func parseItem(v any, responsive bool) model.Item {
 	}
 	item.SetVideoID = str(nested(m, "playlistItemData", "playlistSetVideoId"))
 	item.Liked, _ = ParseLikeStatus(m["menu"])
+	if item.Kind == "album" {
+		id, saved := AlbumLibraryInfo(m["menu"])
+		if id != "" {
+			item.PlaylistID = id
+		}
+		item.LibrarySaved = saved
+	}
 	return item
 }
 
@@ -272,7 +287,25 @@ func ParsePage(data any, title string, personal bool) model.Page {
 			if raw, ok := m[key]; ok {
 				r := object(raw)
 				items := collect(r)
-				if len(items) == 0 {
+				header := object(nested(r, "header", "musicCarouselShelfBasicHeaderRenderer"))
+				var browseID, params string
+				for _, candidate := range []any{nested(header, "moreContentButton", "buttonRenderer", "navigationEndpoint"), r["bottomEndpoint"], header["title"], r["title"]} {
+					walk(candidate, func(node map[string]any) bool {
+						if browseID != "" {
+							return true
+						}
+						if endpoint := object(node["browseEndpoint"]); str(endpoint["browseId"]) != "" {
+							browseID = str(endpoint["browseId"])
+							params = str(endpoint["params"])
+							return true
+						}
+						return false
+					})
+					if browseID != "" {
+						break
+					}
+				}
+				if len(items) == 0 && browseID == "" {
 					return true
 				}
 				name := text(r["title"])
@@ -282,11 +315,15 @@ func ParsePage(data any, title string, personal bool) model.Page {
 				if name == "" {
 					name = title
 				}
-				p.Shelves = append(p.Shelves, model.Shelf{Title: name, Items: items})
+				p.Shelves = append(p.Shelves, model.Shelf{Title: name, Items: items, BrowseID: browseID, Params: params})
 				for _, i := range items {
-					if !seen[i.Kind+":"+i.ID] {
+					identity := i.Kind + ":" + i.ID
+					if i.Kind == "song" && i.SetVideoID != "" {
+						identity += ":" + i.SetVideoID
+					}
+					if !seen[identity] {
 						p.Items = append(p.Items, i)
-						seen[i.Kind+":"+i.ID] = true
+						seen[identity] = true
 					}
 				}
 				return true

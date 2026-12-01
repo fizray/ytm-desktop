@@ -2,8 +2,8 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 
 export async function gaplessFixture(page, options = {}) {
-  const bytes = await Promise.all(['a','b'].map(x => readFile(new URL(`./fixtures/gapless-${x}.webm`, import.meta.url))));
-  const tracks = ['A','B','C'].map((x,i)=>({id:`gapless___${x}`, title:`Gapless ${x}`, artist:'Synthetic tone fixture', kind:'song', duration:3, tone:i%2}));
+  const bytes = await Promise.all(['a','b'].map(x => readFile(new URL(`./fixtures/${options.long ? 'crossfade' : 'gapless'}-${x}.webm`, import.meta.url))));
+  const tracks = ['A','B','C'].map((x,i)=>({id:`gapless___${x}`, title:`Gapless ${x}`, artist:'Synthetic tone fixture', kind:'song', duration:options.long?20:3, tone:i%2}));
   const resolves=[], starts=[], ticks=[], requests=[];
   let bRequests=0;
   let radioCalls=0;
@@ -16,6 +16,23 @@ export async function gaplessFixture(page, options = {}) {
     }
     const data=bytes[req.url?.includes('___B')?1:0];
     if(req.url?.includes('___B') && ++bRequests===1 && options.holdNext)return;
+    if (options.long) {
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+      const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+      if (start > end || start >= data.length) {
+        res.writeHead(416, {'Content-Range': `bytes */${data.length}`, 'Access-Control-Allow-Origin':'*'});
+        res.end();
+        return;
+      }
+      res.writeHead(range ? 206 : 200, {
+        'Content-Type':'audio/webm; codecs="opus"', 'Access-Control-Allow-Origin':'*',
+        'Accept-Ranges':'bytes', 'Content-Length':end-start+1,
+        ...(range ? {'Content-Range':`bytes ${start}-${end}/${data.length}`} : {}),
+      });
+      res.end(data.subarray(start,end+1));
+      return;
+    }
     res.writeHead(200,{'Content-Type':'audio/webm; codecs="opus"','Access-Control-Allow-Origin':'*','Content-Length':data.length});
     res.end(data);
   });
@@ -40,7 +57,7 @@ export async function gaplessFixture(page, options = {}) {
     }
     if(path==='/api/resolve'){
       const id=route.request().postDataJSON().id;resolves.push(id);
-      data={url:`${base}/${id}.webm`,mime:options.unsupported?'audio/mpeg':'audio/webm; codecs="opus"',channels:2,sampleRate:'48000',bitrate:128000,duration:3};
+      data={url:`${base}/${id}.webm`,mime:options.unsupported?'audio/mpeg':'audio/webm; codecs="opus"',channels:2,sampleRate:'48000',bitrate:128000,duration:options.long?20:3};
     }
     if(path==='/api/playback/start'){starts.push(route.request().postDataJSON());data={id:`play-${starts.length}`};}
     if(path==='/api/playback/tick')ticks.push(route.request().postDataJSON());

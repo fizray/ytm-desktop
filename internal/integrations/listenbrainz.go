@@ -3,6 +3,8 @@ package integrations
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"ytmusic-desktop/internal/model"
+	"ytmusic-desktop/internal/scrobble"
 	"ytmusic-desktop/internal/store"
 )
 
@@ -19,28 +22,32 @@ type ListenBrainzStatus struct {
 	Configured bool   `json:"configured"`
 	Paused     bool   `json:"paused"`
 	Pending    int    `json:"pending"`
+	Held       int    `json:"held,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 type ListenBrainzConfig struct {
 	Paused bool `json:"paused"`
 }
 type listenRecord struct {
-	ID        string     `json:"id"`
-	Track     model.Item `json:"track"`
-	Timestamp int64      `json:"listenedAt"`
-	Attempts  int        `json:"attempts"`
-	Next      time.Time  `json:"next"`
+	ID           string     `json:"id"`
+	Track        model.Item `json:"track"`
+	Timestamp    int64      `json:"listenedAt"`
+	Attempts     int        `json:"attempts"`
+	Next         time.Time  `json:"next"`
+	Acknowledged bool       `json:"acknowledged,omitempty"`
+	Credential   string     `json:"credential,omitempty"`
 }
 type ListenBrainz struct {
-	mu       sync.Mutex
-	sendMu   sync.Mutex
-	Store    *store.Store
-	HTTP     *http.Client
-	Endpoint string
-	token    string
-	cfg      ListenBrainzConfig
-	queue    []listenRecord
-	lastErr  string
+	mu                sync.Mutex
+	sendMu            sync.Mutex
+	Store             *store.Store
+	HTTP              *http.Client
+	Endpoint          string
+	token             string
+	cfg               ListenBrainzConfig
+	queue             []listenRecord
+	lastErr           string
+	listeningRevision uint64
 }
 
 func NewListenBrainz(s *store.Store) *ListenBrainz {
@@ -48,22 +55,69 @@ func NewListenBrainz(s *store.Store) *ListenBrainz {
 	_ = s.LoadSecret("listenbrainz", &m.token)
 	_ = s.Read("listenbrainz-config.json", &m.cfg)
 	_ = s.Read("listenbrainz-queue.json", &m.queue)
+	changed := false
+	ceiling := time.Now().Add(8 * time.Minute)
+	for i := range m.queue {
+		if m.queue[i].Credential == "" {
+			m.queue[i].Credential = listenCredential(m.token)
+			changed = true
+		}
+		if m.queue[i].Next.After(ceiling) {
+			m.queue[i].Next = ceiling
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.Write("listenbrainz-queue.json", m.queue); err != nil {
+			m.lastErr = "ListenBrainz queue persistence failed"
+		}
+	}
 	return m
 }
 func (m *ListenBrainz) Status() ListenBrainzStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return ListenBrainzStatus{m.token != "", m.cfg.Paused, len(m.queue), m.lastErr}
+	held := 0
+	owner := listenCredential(m.token)
+	for _, record := range m.queue {
+		if !record.Acknowledged && (m.token == "" || record.Credential != owner) {
+			held++
+		}
+	}
+	return ListenBrainzStatus{Configured: m.token != "", Paused: m.cfg.Paused, Pending: len(m.queue), Held: held, Error: m.lastErr}
+}
+func listenCredential(token string) string {
+	if token == "" {
+		return "unbound"
+	}
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
+func (m *ListenBrainz) ListeningState() scrobble.ListeningState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return scrobble.ListeningState{Credential: listenCredential(m.token), Revision: m.listeningRevision, Active: m.token != "" && !m.cfg.Paused}
 }
 func (m *ListenBrainz) Configure(token string) error {
 	token = strings.TrimSpace(token)
 	if len(token) < 16 || len(token) > 512 || strings.ContainsAny(token, " \r\n\t") {
 		return errors.New("ListenBrainz token format is invalid")
 	}
+	m.sendMu.Lock()
+	defer m.sendMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if token != m.token && len(m.queue) > 0 {
+		if err := m.Store.Write("listenbrainz-queue.json", m.queue); err != nil {
+			return err
+		}
+	}
 	if err := m.Store.SaveSecret("listenbrainz", token); err != nil {
 		return err
+	}
+	if m.token != token {
+		m.listeningRevision++
 	}
 	m.token = token
 	m.lastErr = ""
@@ -77,6 +131,9 @@ func (m *ListenBrainz) Pause(v bool) error {
 	if err := m.Store.Write("listenbrainz-config.json", next); err != nil {
 		return err
 	}
+	if m.cfg.Paused != next.Paused {
+		m.listeningRevision++
+	}
 	m.cfg = next
 	return nil
 }
@@ -88,7 +145,10 @@ func (m *ListenBrainz) Disconnect() error {
 	if err := m.Store.DeleteSecret("listenbrainz"); err != nil {
 		return err
 	}
+	m.token = ""
+	m.listeningRevision++
 	if err := m.Store.Write("listenbrainz-queue.json", []listenRecord{}); err != nil {
+		m.lastErr = "ListenBrainz queue persistence failed"
 		return err
 	}
 	m.token = ""
@@ -97,25 +157,34 @@ func (m *ListenBrainz) Disconnect() error {
 	return nil
 }
 func (m *ListenBrainz) QueueListen(id string, t model.Item, stamp int64) error {
+	_, err := m.QueueListenForState(id, t, stamp, nil)
+	return err
+}
+func (m *ListenBrainz) QueueListenForState(id string, t model.Item, stamp int64, expected *scrobble.ListeningState) (bool, error) {
 	t = model.NormalizeItem(t)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.token == "" || m.cfg.Paused {
-		return nil
+		return false, nil
+	}
+	if expected != nil && (!expected.Active || listenCredential(m.token) != expected.Credential || m.listeningRevision != expected.Revision) {
+		return false, nil
 	}
 	for _, q := range m.queue {
 		if q.ID == id {
-			return nil
+			return q.Credential == listenCredential(m.token), nil
 		}
 	}
-	next := append(append([]listenRecord{}, m.queue...), listenRecord{ID: id, Track: t, Timestamp: stamp})
+	next := append(append([]listenRecord{}, m.queue...), listenRecord{ID: id, Track: t, Timestamp: stamp, Credential: listenCredential(m.token)})
 	if err := m.Store.Write("listenbrainz-queue.json", next); err != nil {
-		return err
+		return false, err
 	}
 	m.queue = next
-	return nil
+	return true, nil
 }
 func (m *ListenBrainz) SubmitPlayingNow(ctx context.Context, t model.Item) {
+	m.sendMu.Lock()
+	defer m.sendMu.Unlock()
 	m.mu.Lock()
 	token, paused := m.token, m.cfg.Paused
 	m.mu.Unlock()
@@ -181,30 +250,53 @@ func (m *ListenBrainz) Flush(ctx context.Context) {
 		m.mu.Unlock()
 		return
 	}
-	p := m.queue[0]
-	m.mu.Unlock()
-	if time.Now().Before(p.Next) {
+	index := -1
+	owner := listenCredential(token)
+	for i, record := range m.queue {
+		if record.Acknowledged || record.Credential == owner {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		m.mu.Unlock()
 		return
 	}
-	err := m.submit(ctx, token, "single", trackPayload(p.Track, p.Timestamp))
+	p := m.queue[index]
+	m.mu.Unlock()
+	if !p.Acknowledged && time.Now().Before(p.Next) {
+		return
+	}
+	var err error
+	if !p.Acknowledged {
+		err = m.submit(ctx, token, "single", trackPayload(p.Track, p.Timestamp))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.queue) == 0 || m.queue[0].ID != p.ID {
+	if index >= len(m.queue) || m.queue[index].ID != p.ID {
 		return
 	}
 	if err == nil {
-		m.queue = m.queue[1:]
+		next := append(append([]listenRecord{}, m.queue[:index]...), m.queue[index+1:]...)
+		if e := m.Store.Write("listenbrainz-queue.json", next); e != nil {
+			m.queue[index].Acknowledged = true
+			m.lastErr = "ListenBrainz queue persistence failed"
+			return
+		}
+		m.queue = next
 		m.lastErr = ""
 	} else {
-		m.queue[0].Attempts++
-		n := m.queue[0].Attempts
-		if n > 8 {
-			n = 8
+		m.queue[index].Attempts++
+		n := m.queue[index].Attempts
+		if n > 3 {
+			n = 3
 		}
-		m.queue[0].Next = time.Now().Add(time.Duration(1<<n) * time.Minute)
+		m.queue[index].Next = time.Now().Add(time.Duration(1<<n) * time.Minute)
 		m.lastErr = err.Error()
 	}
-	if e := m.Store.Write("listenbrainz-queue.json", m.queue); e != nil {
-		m.lastErr = "ListenBrainz queue persistence failed"
+	if err != nil {
+		if e := m.Store.Write("listenbrainz-queue.json", m.queue); e != nil {
+			m.lastErr = "ListenBrainz queue persistence failed"
+		}
 	}
 }

@@ -22,7 +22,7 @@ test('English labels cover account, playback, integrations and library and persi
   await page.getByRole('option',{name:'English'}).click();
   await expect(page.getByRole('tab',{name:'Account'})).toBeVisible();
   await expect(page.getByRole('combobox',{name:'Player mode'})).toBeVisible();
-  await expect(page.getByText('Crossfade is temporarily disabled. Output uses one shared player session.')).toBeVisible();
+  await expect(page.getByRole('slider',{name:'Crossfade',exact:true})).toBeVisible();
   await page.getByRole('tab',{name:'Integrations'}).click();
   await expect(page.getByText('Submit playing-now and tracks that meet listening thresholds.')).toBeVisible();
   await expect(page.getByText('Scrobble thresholds',{exact:true})).toBeVisible();
@@ -39,7 +39,7 @@ test('English labels cover account, playback, integrations and library and persi
   await expect(page.getByText('Google activity')).toBeVisible();
   await page.getByRole('tab',{name:'Playback'}).click();
   await expect(page.getByRole('combobox',{name:'UI language'})).toHaveValue('English');
-  await expect(page.getByText('Crossfade is temporarily disabled. Output uses one shared player session.')).toBeVisible();
+  await expect(page.getByRole('slider',{name:'Crossfade',exact:true})).toBeVisible();
   expect(fixture.starts).toHaveLength(0);
  }finally{await fixture.close()}
 });

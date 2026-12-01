@@ -3,6 +3,32 @@ import {test,expect} from '@playwright/test';
 import {gaplessFixture} from './gapless-fixture.mjs';
 test.use({baseURL:'http://127.0.0.1:5173'});
 
+test('Replay separates recordings with matching titles and exports a card',async({page})=>{
+ const fixture=await gaplessFixture(page);
+ const now=new Date().toISOString();
+ const events=['a','b','a'].map((id,index)=>({sessionId:String(index),trackId:id,title:'Same title',artist:id==='a'?'Artist A':'Artist B',album:'Same album',startedAt:now,durationSeconds:60}));
+ await page.route('**/api/listening',route=>route.fulfill({json:{version:1,events:[...events,{...events[0],sessionId:'future',trackId:'future',title:'Future song',startedAt:'2099-01-01T00:00:00Z'}]}}));
+ try{
+  await page.goto('/');
+  await page.getByRole('button',{name:'Pengaturan'}).last().click();
+  await page.getByRole('tab',{name:'Replay',exact:true}).click();
+  const songs=page.locator('.replay-columns > div').nth(0);
+  const albums=page.locator('.replay-columns > div').nth(2);
+  await expect(songs.locator('p')).toHaveCount(2);
+  await expect(albums.locator('p')).toHaveCount(2);
+  await expect(songs).toContainText('Artist A');
+  await expect(songs).toContainText('Artist B');
+  await expect(page.locator('.replay-stats article').first().locator('strong')).toHaveText('3');
+  await expect(page.getByText('Future song',{exact:true})).toHaveCount(0);
+  const pending=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Ekspor kartu',exact:true}).click();
+  const download=await pending;
+  expect(download.suggestedFilename()).toBe('replay.png');
+  await download.saveAs('../artifacts/replay-identity-card.png');
+  expect(fixture.starts).toHaveLength(0);
+ }finally{await fixture.close()}
+});
+
 test('suggestions and timed lyrics use the selected track and seek position',async({page})=>{
  const f=await gaplessFixture(page);
  await page.route('**/api/suggest**',route=>route.fulfill({json:['Moon Song']}));

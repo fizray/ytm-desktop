@@ -59,10 +59,15 @@ func validateHistory(h ListeningHistory) error {
 	if len(h.Events) > 1_000_000 {
 		return errors.New("listening history too large")
 	}
+	sessions := make(map[string]struct{}, len(h.Events))
 	for _, e := range h.Events {
 		if e.SessionID == "" || e.TrackID == "" || e.StartedAt.IsZero() || e.DurationSeconds < 0 {
 			return errors.New("invalid listening event")
 		}
+		if _, exists := sessions[e.SessionID]; exists {
+			return errors.New("duplicate listening session ID")
+		}
+		sessions[e.SessionID] = struct{}{}
 	}
 	return nil
 }
@@ -79,6 +84,12 @@ func (s *ListeningHistoryStore) Record(e ListeningEvent) error {
 	updated := false
 	for i := range next.Events {
 		if next.Events[i].SessionID == e.SessionID {
+			if next.Events[i].TrackID != e.TrackID || !next.Events[i].StartedAt.Equal(e.StartedAt) {
+				return errors.New("listening session identity changed")
+			}
+			if next.Events[i].DurationSeconds > e.DurationSeconds {
+				return nil
+			}
 			next.Events[i] = e
 			updated = true
 			break

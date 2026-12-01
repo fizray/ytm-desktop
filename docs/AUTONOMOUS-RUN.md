@@ -53,3 +53,19 @@ Usage limit interrupted the prior final gates, leaving backend pin and UI regres
 - eadf4cc memperluas bahasa English; b20d964 menambah Community Canvas (live manifest GET 200 dan clip HEAD video/mp4 200); 48b6b59 menambah journal restore. Spotify/Tidal tetap unsupported di produk.
 - Go test/vet, frontend unit/build, dan native fixture smoke 4/4 lulus. Browser final-circuit: 52 pass / 3 skip / 1 gagal fixture mode; 0342902 memperbaiki fixture dan rerun mode/fullscreen 2/2 lulus. Tidak ada klaim satu suite full hijau.
 - Binary build/bin/ytmusic-desktop-retry.exe SHA256 670AF8903A6DA86150C824B8A99022C40986A4132F0F7CC11DADB2C61B5E151B. Selesaikan UI exclusive dan buktikan lifecycle/physical output sebelum AUD11 DONE; buktikan account-backed pins sebelum LIB09 DONE.
+
+## Kelanjutan otonom 2026-11-10
+
+- UI AUD-11 (exclusive output) dan AUD-12 (panel nerd/stats) diintegrasikan dan diperbaiki secara menyeluruh ke `frontend/src/App.tsx`, `NativeAudio.ts`, `types.ts`, `internal/app/backend.go`, dan `internal/app/native_audio.go`.
+- Memperbaiki sejumlah bug kritis dari iterasi sebelumnya:
+  1. AUD-12 nerd stats panel ("Informasi audio") sekarang menyajikan data lengkap dan jujur di kedua mode (source, codec, bitrate, sample rate, channel & bit depth, format output, exclusive mode, pemrosesan aktif) alih-alih menampilkan teks kosong saat exclusive mode aktif atau output hardcoded shared.
+  2. Preservasi posisi saat switching output (shared <-> exclusive) sekarang presisi dan lancar: backend `start` mendukung parameter initial seek position yang langsung diteruskan ke FFmpeg `-ss`, menghindari rewind ke 0 atau loncatan audio.
+  3. Race condition pada polling status `nativeAudioStatus` diperbaiki: `nativeEndedTrack.current` hanya dibersihkan saat state backend bertransisi ke `starting` atau `playing`, mencegah skip ganda prematur saat resolusi track baru dan memungkinkan repeat-one berulang tanpa macet.
+  4. Durasi playback native di `playbackDuration()` sekarang membaca status durasi native alih-alih menghasilkan 0 ketika audio shared tidak dimuat.
+  5. Fallback error mematikan `intent.current` agar tidak terjadi auto-resume tak terduga ke speaker bersama tanpa klik tombol Play oleh pengguna.
+- Test `frontend/e2e/native-audio.spec.ts` diperluas mencakup AUD-12 modal info, transisi pergantian output posisi presisi, dan repeat-one looping: 4/4 lulus.
+- Seluruh gate browser Playwright dijalankan dalam satu kesatuan run gabungan dengan server QA mandiri dan dev server: 57 lulus, 3 skip (crossfade), 0 gagal dari total 60 spesifikasi. Tidak ada flakiness atau unexpected failures.
+- Unit test vitest (11/11), frontend production build, Go tests `go test ./...` (11/11) dan `go vet ./...` semuanya lulus.
+- Binary dibangun ulang: `build/bin/ytmusic-desktop-retry.exe` (SHA256 `4C69617A1547627D3B612BE133EF65A2D7AF08D72ABA18E3E5FBD077EB68784E`).
+- Native WebView2 smoke pada binary baru lulus 4/4 berturut-turut dengan 0 page error.
+- Crossfade tetap dikarantina nonaktif (PLY-12 CHECK/BLOCKED). Status AUD-11 dan LIB-09 tetap CHECK sesuai batasan fisik/otorisasi eksternal.

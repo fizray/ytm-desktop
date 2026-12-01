@@ -108,7 +108,15 @@ func TestLegacyHomeMetadataIsCleanForNowPlayingAndPending(t *testing.T) {
 	})}
 	m.NowPlaying(context.Background(), track)
 	// Simulate a pending entry saved by the previous build.
-	m.pending = []Pending{{ID: "legacy", Track: track, Timestamp: 1700000000}}
+	if err := s.SaveSecret("lastfm", m.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write("scrobble-pending.json", []Pending{{ID: "legacy", Track: track, Timestamp: 1700000000}}); err != nil {
+		t.Fatal(err)
+	}
+	client := m.HTTP
+	m = New(s)
+	m.HTTP = client
 	m.Flush(context.Background())
 	if len(methods) != 2 || len(m.pending) != 0 {
 		t.Fatalf("requests=%v pending=%v", methods, m.pending)

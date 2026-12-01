@@ -7,6 +7,39 @@ import (
 	"ytmusic-desktop/internal/model"
 )
 
+func TestPlaylistPagePreservesDistinctOccurrences(t *testing.T) {
+	row := func(set string) any {
+		return map[string]any{"musicResponsiveListItemRenderer": map[string]any{"flexColumns": []any{map[string]any{"musicResponsiveListItemFlexColumnRenderer": map[string]any{"text": map[string]any{"runs": []any{map[string]any{"text": "Repeated song", "navigationEndpoint": map[string]any{"watchEndpoint": map[string]any{"videoId": "abcdefghijk"}}}}}}}}, "playlistItemData": map[string]any{"videoId": "abcdefghijk", "playlistSetVideoId": set}}}
+	}
+	data := map[string]any{"musicPlaylistShelfRenderer": map[string]any{"contents": []any{row("occurrence-one"), row("occurrence-two")}}}
+	got := ParsePage(data, "Playlist", true)
+	if len(got.Items) != 2 || got.Items[0].SetVideoID != "occurrence-one" || got.Items[1].SetVideoID != "occurrence-two" {
+		t.Fatalf("playlist occurrences collapsed: %+v", got.Items)
+	}
+}
+
+func TestResponsiveSongKeepsAlbumFromSeparateColumn(t *testing.T) {
+	var raw any
+	if err := json.Unmarshal([]byte(`{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song title","navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Album title","navigationEndpoint":{"browseEndpoint":{"browseId":"MPRE_album","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}}}}}]}}}]}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	got := parseItem(raw, true)
+	if got.ID != "abcdefghijk" || got.Kind != "song" || got.Artist != "Artist" || got.Album != "Album title" {
+		t.Fatalf("lost separate album column: %+v", got)
+	}
+}
+
+func TestArtistShelfKeepsScopedBrowseEndpointAndParams(t *testing.T) {
+	var data any
+	if err := json.Unmarshal([]byte(`{"contents":[{"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"simpleText":"Albums"},"moreContentButton":{"buttonRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"FEmusic_artist_albums","params":"discography+token/="}}}}}},"contents":[{"musicTwoRowItemRenderer":{"title":{"simpleText":"One album"},"navigationEndpoint":{"browseEndpoint":{"browseId":"MPREalbum"}}}}]}}]}`), &data); err != nil {
+		t.Fatal(err)
+	}
+	page := ParsePage(data, "Artist", false)
+	if len(page.Shelves) != 1 || page.Shelves[0].BrowseID != "FEmusic_artist_albums" || page.Shelves[0].Params != "discography+token/=" || page.Shelves[0].Items[0].BrowseID != "MPREalbum" {
+		t.Fatalf("lost shelf or used item navigation: %+v", page)
+	}
+}
+
 func TestSongIdentityDoesNotBecomeArtist(t *testing.T) {
 	const fixture = `{"contents":[{"musicShelfRenderer":{"title":{"runs":[{"text":"Songs"}]},"contents":[{"musicResponsiveListItemRenderer":{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"A song","navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"An artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCARTIST","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}]}}}],"fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"simpleText":"3:42"}}}]}}]}}]}`
 	var data any
@@ -22,7 +55,7 @@ func TestSongIdentityDoesNotBecomeArtist(t *testing.T) {
 func TestAvailableTrackMetadataAndAudioCounterpartMatch(t *testing.T) {
 	raw := map[string]any{"musicVideoType": "MUSIC_VIDEO_TYPE_OMV", "yearText": map[string]any{"simpleText": "Released 2021"}, "viewCountText": map[string]any{"simpleText": "1.2M views"}, "likeCount": int64(5500), "commentCountText": map[string]any{"simpleText": "2,345 comments"}, "navigationEndpoint": map[string]any{"watchEndpoint": map[string]any{"videoId": "videovid123"}}, "title": map[string]any{"simpleText": "Let Down"}, "subtitle": map[string]any{"simpleText": "Radiohead"}}
 	item := parseItem(raw, false)
-	if item.MusicVideoType != "MUSIC_VIDEO_TYPE_OMV" || item.Year != 2021 || item.ViewCount != 1200000 || item.LikeCount != 5500 || item.CommentCount != 2345 {
+	if item.MusicVideoType != "MUSIC_VIDEO_TYPE_OMV" || item.Year != 2021 || item.ViewCount == nil || *item.ViewCount != 1200000 || item.LikeCount == nil || *item.LikeCount != 5500 || item.CommentCount == nil || *item.CommentCount != 2345 {
 		t.Fatalf("metadata wasn't parsed: %+v", item)
 	}
 	original := model.Item{ID: "videovid123", Title: "Let Down", Artist: "Radiohead", Duration: 300, MusicVideoType: "MUSIC_VIDEO_TYPE_OMV", Kind: "song"}

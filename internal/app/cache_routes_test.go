@@ -55,4 +55,18 @@ func TestCacheListingMetadataAndNamespaceClear(t *testing.T) {
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "cache namespace") {
 		t.Fatalf("invalid namespace accepted: %d", w.Code)
 	}
+	release := cache.Pin("video|251|10|audio/webm")
+	defer release()
+	if w := request("DELETE", "/api/cache?namespace=audio"); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	items, err = b.Resolver.DiskCacheItems()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("API clear removed pinned rendition: %+v %v", items, err)
+	}
+	release()
+	items, err = b.Resolver.DiskCacheItems()
+	if err != nil || len(items) != 0 {
+		t.Fatalf("deferred API clear not completed: %+v %v", items, err)
+	}
 }

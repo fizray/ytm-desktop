@@ -59,12 +59,14 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Sparkles,
   Trash2,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { nativeAudioControl, nativeAudioStatus, seekNativeAudio, setNativeAudioVolume, startNativeAudio } from "./NativeAudio";
 import { ShelfCarousel } from "./ShelfCarousel";
 import { LyricsPanel } from "./LyricsPanel";
 import { IntegrationPanel } from "./IntegrationPanel";
@@ -72,6 +74,8 @@ import { playerText } from "./PlayerFeatures";
 import { ReplayView, aggregateReplay } from "./Replay";
 import { ArtworkPanel } from "./ArtworkPanel";
 import { AccountPins } from "./AccountPins";
+import {PlaylistEditor} from "./PlaylistEditor";
+import type {PlaylistAction} from "./PlaylistEditor";
 import { t } from "./i18n";
 import type { Period } from "./Replay";
 import { ramp, type Fade } from "./Crossfade";
@@ -79,13 +83,14 @@ import type { ListeningEvent } from "./types";
 import { addQueue, moveQueue, removeQueue, replaceQueue, time, nextQueueIndex, shuffleUpcoming, selectRecommendations } from "./queue";
 import { defaults } from "./types";
 import { defaultFeatures } from "./types";
-import type { Features, Item, Page, PlayerState, Status, StreamInfo } from "./types";
+import type { Features, Item, NativeAudioStatus, Page, PlayerState, Status, StreamInfo } from "./types";
 
 type View = {
   type: "home" | "explore" | "library" | "search" | "browse";
   title: string;
   id?: string;
   query?: string;
+  params?: string;
   kind?: string;
 };
 const initialView: View = { type: "home", title: "Home", id: "FEmusic_home" };
@@ -97,8 +102,30 @@ const fail = (error: unknown): void => {
   });
 };
 const iconSize = 19;
-const crossfadeRuntimeAvailable = false;
-const isMusicVideo=(item:Item)=>/music.?video|official.?video|user.?generated.?video/i.test(item.musicVideoType||"");
+const crossfadeRuntimeAvailable = true;
+const isMusicVideo=(item:Item)=>/MUSIC_VIDEO_TYPE_(OMV|UGC)|official.?video|user.?generated.?video/i.test(item.musicVideoType||"");
+function appendCatalogItems(existing:Item[],incoming:Item[]){
+  const key=(item:Item)=>`${item.kind}:${item.id}:${item.setVideoId}`;
+  const seen=new Set(existing.filter(item=>item.setVideoId).map(key));
+  return [...existing,...incoming.filter(item=>{
+    if(!item.setVideoId)return true;
+    const identity=key(item);if(seen.has(identity))return false;seen.add(identity);return true;
+  })];
+}
+function parseCodec(mime?: string) {
+  if (!mime) return "Tidak tersedia";
+  const match = mime.match(/codecs="?([^",;]+)"?/i);
+  if (match) {
+    const c = match[1].toLowerCase();
+    if (c.includes("opus")) return "Opus";
+    if (c.includes("mp4a") || c.includes("aac")) return "AAC";
+    if (c.includes("flac")) return "FLAC";
+    return match[1];
+  }
+  if (mime.includes("webm")) return "Opus (WebM)";
+  if (mime.includes("mp4") || mime.includes("m4a")) return "AAC (MP4)";
+  return mime.split(";")[0] || "Tidak diketahui";
+}
 
 export function Cover({ item, size = 48 }: { item?: Item; size?: number }) {
   const [src,setSrc]=useState("");
@@ -156,7 +183,7 @@ function IconButton({
 function FullPlayerView({item,queue,index,position,seek,onBack,onPick,onFullscreen,reduceMotion,language}:{item:Item;queue:Item[];index:number;position:number;seek:(seconds:number)=>void;onBack:()=>void;onPick:(index:number)=>void;onFullscreen:()=>void;reduceMotion:boolean;language:string}) {
   return <section className="full-player-screen" aria-label={language === "en" ? "Full player" : "Pemutar penuh"}>
     <Button variant="subtle" leftSection={<ChevronLeft size={18}/>} onClick={onBack}>{t(language,"backBrowse")}</Button>
-    <div className="full-player-stage"><div className="full-art"><Cover item={item} size={320}/></div><div className="full-copy"><Text size="sm" c="dimmed">{t(language,"nowPlaying").toLocaleUpperCase()}</Text><h2>{item.title}</h2><p>{item.artist}</p><Text size="sm" c="dimmed">{item.album||t(language,"albumUnavailable")}</Text><Text size="sm">{[item.year||item.releaseDate,item.viewCount!=null?`${t(language,"views")}: ${item.viewCount.toLocaleString()}`:"",item.likeCount!=null?`${t(language,"likes")}: ${item.likeCount.toLocaleString()}`:"",item.commentCount!=null?`${t(language,"comments")}: ${item.commentCount.toLocaleString()}`:""].filter(Boolean).join(" · ")}</Text><Button variant="light" onClick={onFullscreen}>{t(language,"fullscreen")}</Button></div><Tabs defaultValue="next" className="full-player-tabs"><Tabs.List><Tabs.Tab value="next">{t(language,"upNext")}</Tabs.Tab><Tabs.Tab value="lyrics">{t(language,"lyrics")}</Tabs.Tab></Tabs.List><Tabs.Panel value="next"><div className="full-up-next">{queue.slice(index+1).length?queue.slice(index+1).map((entry,i)=><button key={`${entry.id}-${i}`} onClick={()=>onPick(index+1+i)}><Cover item={entry} size={42}/><span><strong>{entry.title}</strong><small>{entry.artist}</small></span></button>):<Text size="sm" c="dimmed">{t(language,"noUpcoming")}</Text>}</div></Tabs.Panel><Tabs.Panel value="lyrics"><LyricsPanel item={item} position={position} seek={seek} reduceMotion={reduceMotion} language={language}/></Tabs.Panel></Tabs></div>
+    <div className="full-player-stage"><div className="full-art"><Cover item={item} size={320}/></div><div className="full-copy"><Text size="sm" c="dimmed">{t(language,"nowPlaying").toLocaleUpperCase()}</Text><h2>{item.title}</h2><p>{item.artist}</p><Text size="sm" c="dimmed">{item.album||t(language,"albumUnavailable")}</Text><Text size="sm">{[item.releaseDate||item.year,item.viewCount!=null?`${t(language,"views")}: ${item.viewCount.toLocaleString()}`:"",item.likeCount!=null?`${t(language,"likes")}: ${item.likeCount.toLocaleString()}`:"",item.commentCount!=null?`${t(language,"comments")}: ${item.commentCount.toLocaleString()}`:""].filter(Boolean).join(" · ")}</Text><Button variant="light" onClick={onFullscreen}>{t(language,"fullscreen")}</Button></div><Tabs defaultValue="next" className="full-player-tabs"><Tabs.List><Tabs.Tab value="next">{t(language,"upNext")}</Tabs.Tab><Tabs.Tab value="lyrics">{t(language,"lyrics")}</Tabs.Tab></Tabs.List><Tabs.Panel value="next"><div className="full-up-next">{queue.slice(index+1).length?queue.slice(index+1).map((entry,i)=><button key={`${entry.id}-${i}`} onClick={()=>onPick(index+1+i)}><Cover item={entry} size={42}/><span><strong>{entry.title}</strong><small>{entry.artist}</small></span></button>):<Text size="sm" c="dimmed">{t(language,"noUpcoming")}</Text>}</div></Tabs.Panel><Tabs.Panel value="lyrics"><LyricsPanel item={item} position={position} seek={seek} reduceMotion={reduceMotion} language={language}/></Tabs.Panel></Tabs></div>
   </section>;
 }
 
@@ -167,6 +194,7 @@ export default function App() {
   const [view, setView] = useState<View>(initialView);
   const [back, setBack] = useState<View[]>([]);
   const [page, setPage] = useState<Page | null>(null);
+  const catalogRequest=useRef<AbortController|null>(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [search, setSearch] = useState("");
@@ -176,12 +204,21 @@ export default function App() {
   const [settings, setSettings] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [replayOpen,setReplayOpen]=useState(false);
-  const [createPlaylist,setCreatePlaylist]=useState(false),[playlistName,setPlaylistName]=useState("");
+  const [playlistAction,setPlaylistAction]=useState<PlaylistAction|null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [focusedFull, setFocusedFull] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [artworkResult,setArtworkResult]=useState<{albumArtworkUrl?:string;colors?:unknown}|null>(null);
   const [accountSwitching,setAccountSwitching]=useState(false),[accountGeneration,setAccountGeneration]=useState(0);
+  const canEditAccount=!!status?.google.connected&&!status?.google.expired&&!accountSwitching;
+  const [albumSaved,setAlbumSaved]=useState<Record<string,boolean>>({});
+  const albumAccount=`${accountGeneration}:${status?.google.name||""}:${canEditAccount}`;
+  const albumAccountRef=useRef(albumAccount);albumAccountRef.current=albumAccount;
+  useEffect(()=>setAlbumSaved({}),[albumAccount]);
+  useEffect(()=>{if(!page)return;setAlbumSaved(previous=>{
+    const next={...previous};for(const item of page.items)if(item.kind==="album"&&typeof item.librarySaved==="boolean")delete next[item.id];return next;
+  })},[page]);
+  useEffect(()=>setPlaylistAction(null),[accountGeneration,status?.google.name]);
   const [login, setLogin] = useState(false);
   const [loginStarted, setLoginStarted] = useState(false);
   const [busy, setBusy] = useState("");
@@ -192,6 +229,8 @@ export default function App() {
   const [playlists, setPlaylists] = useState<Item[]>([]);
   const [libraryTab, setLibraryTab] = useState("playlists");
   const [playing, setPlaying] = useState(false);
+  const [nativeMode, setNativeMode] = useState(() => localStorage.getItem("ytmusic.native-exclusive") === "true");
+  const [nativeStatus, setNativeStatus] = useState<NativeAudioStatus | null>(null);
   const [resolving, setResolving] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [seekPreview, setSeekPreview] = useState<number | null>(null);
@@ -257,19 +296,48 @@ export default function App() {
   loginOpen.current = login;
   const current = state.queue[state.index];
   const following = state.queue[nextQueueIndex(state, true)];
+  const audioPrepared = useRef(new Set<string>());
+  const [audioPreparationRevision,setAudioPreparationRevision]=useState(0);
+  const preparationKey = (item:Item) => `${accountGeneration}:${item.id}`;
+  const needsAudioPreparation = (item?:Item) => !!item && features.musicOnly && isMusicVideo(item) && !audioPrepared.current.has(preparationKey(item));
   const currentLiked = current
     ? (likes[current.id] ?? current.liked ?? false)
     : false;
   const currentRef = useRef(current);
   currentRef.current = current;
+  const nativeModeRef = useRef(nativeMode);
+  nativeModeRef.current = nativeMode;
+  const nativeStatusRef = useRef(nativeStatus);
+  nativeStatusRef.current = nativeStatus;
+  const nativeHandoff = useRef(false);
+  const preparationPause = useRef<Promise<unknown>>(Promise.resolve());
+  const nativeEndedTrack = useRef("");
+  const nativeStartPending = useRef<Promise<NativeAudioStatus> | null>(null);
+
+  function updateNativeStatus(value: NativeAudioStatus | null) {
+    nativeStatusRef.current = value;
+    setNativeStatus(value);
+  }
+  async function stopNativeSession() {
+    await nativeStartPending.current?.catch(() => {});
+    return nativeAudioControl("stop");
+  }
 
   function playbackPosition() {
-    return gapless.current?.position() ?? audio.current?.currentTime ?? 0;
+    if (nativeModeRef.current) return nativeStatusRef.current?.position ?? positionRef.current;
+    if (gapless.current) return gapless.current.position();
+    if (audio.current && audio.current.readyState >= 1) return audio.current.currentTime;
+    return positionRef.current;
   }
   function playbackDuration() {
+    if (nativeModeRef.current) return nativeStatusRef.current?.duration ?? duration ?? currentRef.current?.duration ?? 0;
     return gapless.current?.duration() ?? audio.current?.duration ?? currentRef.current?.duration ?? 0;
   }
   function seekPlayback(value: number) {
+    if (nativeModeRef.current) {
+      void seekNativeAudio(value).then(updateNativeStatus).catch(fail);
+      return;
+    }
     if (gapless.current) {
       if (!gapless.current.seek(value)) fallbackStream("unbuffered-seek", value);
     }
@@ -281,7 +349,7 @@ export default function App() {
     gaplessHandoff.current = false;
   }
   function cancelFade(){const f=fade.current;if(!f)return;f.cancel();f.from.volume=latest.current.volume;f.to.pause();f.to.volume=latest.current.volume;fade.current=null;}
-  function startCrossfade(){const p=preloaded.current,duration=features.crossfadeSeconds;if(!intent.current||!duration||!p||p.id!==following?.id||p.quality!==state.quality)return false;if(fade.current)return true;const from=audio.current,to=slots.current[p.slot];if(!from||!to||to.readyState<3||!Number.isFinite(from.duration)||from.duration-from.currentTime>duration+.15)return false;const remaining=Math.max(50,(from.duration-from.currentTime)*1000);to.currentTime=0;to.volume=0;const generationAtStart=generation.current;const f:Fade={from,to,started:performance.now(),duration:Math.min(duration*1000,remaining),fromVolume:latest.current.volume,toVolume:latest.current.volume,cancel:()=>{}};let frame=0;const step=(now:number)=>{if(fade.current!==f||generationAtStart!==generation.current||!intent.current)return;if(ramp(f,now)){fade.current=null;const endedID=playID.current;const endedPosition=from.currentTime;if(endedID&&endedID!=="starting")endReport.current=api("playback/tick",{id:endedID,position:endedPosition,playing:false}).then(()=>{}).catch(()=>{});audio.current=to;from.pause();from.volume=latest.current.volume;to.volume=latest.current.volume;activeSlotRef.current=p.slot;setActiveSlot(p.slot);sourceID.current=p.id;playID.current="";crossfadePending.current=p.id;preloaded.current=null;setPreloadedID("");setStream(p.info);setDuration(p.info.duration);setState(s=>({...s,index:nextQueueIndex(s,true),position:0}));positionRef.current=0;setPosition(0);return}frame=requestAnimationFrame(step)};f.cancel=()=>cancelAnimationFrame(frame);fade.current=f;void to.play().then(()=>{if((fade.current!==f||!intent.current||generationAtStart!==generation.current)&&audio.current!==to)to.pause()}).catch(()=>{if(fade.current===f)cancelFade()});frame=requestAnimationFrame(step);return true;}
+  function startCrossfade(){const p=preloaded.current,duration=features.crossfadeSeconds;if(nativeModeRef.current||!intent.current||!duration||!p||p.id!==following?.id||p.quality!==state.quality)return false;if(fade.current)return true;const from=audio.current,to=slots.current[p.slot];if(!from||!to||to.readyState<3||!Number.isFinite(from.duration)||from.duration-from.currentTime>duration+.15)return false;const remaining=Math.max(50,(from.duration-from.currentTime)*1000);to.currentTime=0;to.volume=0;const generationAtStart=generation.current;const f:Fade={from,to,started:performance.now(),duration:Math.min(duration*1000,remaining),fromVolume:latest.current.volume,toVolume:latest.current.volume,cancel:()=>{}};let frame=0;const step=(now:number)=>{if(fade.current!==f||generationAtStart!==generation.current||!intent.current)return;if(ramp(f,now)){fade.current=null;const endedID=playID.current;const endedPosition=from.currentTime;if(endedID&&endedID!=="starting")endReport.current=api("playback/tick",{id:endedID,position:endedPosition,playing:false}).then(()=>{}).catch(()=>{});audio.current=to;from.pause();from.volume=latest.current.volume;to.volume=latest.current.volume;activeSlotRef.current=p.slot;setActiveSlot(p.slot);sourceID.current=p.id;playID.current="";crossfadePending.current=p.id;preloaded.current=null;setPreloadedID("");setStream(p.info);setDuration(p.info.duration);setState(s=>({...s,index:nextQueueIndex(s,true),position:0}));positionRef.current=0;setPosition(0);return}frame=requestAnimationFrame(step)};f.cancel=()=>cancelAnimationFrame(frame);fade.current=f;void to.play().then(()=>{if((fade.current!==f||!intent.current||generationAtStart!==generation.current)&&audio.current!==to)to.pause()}).catch(()=>{if(fade.current===f)cancelFade()});frame=requestAnimationFrame(step);return true;}
   function fallbackStream(reason = "queue-changed", restorePosition?: number) {
     const g = gapless.current;
     if (!g || g.media !== audio.current) return;
@@ -425,6 +493,7 @@ export default function App() {
         if (!cancelled) {
           setState(saved);
           setPosition(saved.position);
+          positionRef.current = saved.position;
           setStatus(s);
           setReady(true);
         }
@@ -434,14 +503,14 @@ export default function App() {
       cancelled = true;
     };
   }, []);
-  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value,crossfadeSeconds:0})}).catch(()=>{});},[]);
+  useEffect(()=>{api<Features>("preferences").then(value=>{if(value?.version===1)setFeatures({...defaultFeatures,...value})}).catch(()=>{});},[]);
   useEffect(()=>{if(!current){setArtworkResult(null);return}const c=new AbortController();const q=new URLSearchParams({id:current.id,title:current.title,artist:current.artist,album:current.album||"",duration:String(current.duration||0),kind:current.kind,thumbnail:current.thumbnail||""});api<{result?:{albumArtworkUrl?:string;colors?:unknown}}>(`artwork?${q}`,undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setArtworkResult(v.result||null)}).catch(()=>{if(!c.signal.aborted)setArtworkResult(null)});return()=>c.abort()},[current?.id,current?.title,current?.artist,current?.album,current?.duration,current?.thumbnail,current?.kind]);
   useEffect(()=>{const c=new AbortController();api<string[]>("search-history",undefined,undefined,c.signal).then(v=>setSearchHistory(Array.isArray(v)?v:[])).catch(()=>{});return()=>c.abort()},[]);
   useEffect(()=>{const q=search.trim(),generation=++searchSuggestionGeneration.current;if(q.length<2){setSuggestions([]);return}const c=new AbortController();const timer=setTimeout(()=>api<string[]>(`suggest?q=${encodeURIComponent(q)}`,undefined,undefined,c.signal).then(v=>{if(generation===searchSuggestionGeneration.current&&!c.signal.aborted)setSuggestions(Array.isArray(v)?v:[])}).catch(()=>{}),250);return()=>{clearTimeout(timer);c.abort()}},[search]);
   useEffect(()=>{if(replayOpen)void api<{events:ListeningEvent[]}>('listening').then(v=>setReplayEvents(v.events||[])).catch(fail)},[replayOpen]);
   useEffect(()=>{if(settings){void api<typeof cacheInfo>('cache').then(v=>{if(v?.audio)setCacheInfo(v)}).catch(()=>{});void api<{items:Array<{id:string;itag:number;title:string;artist:string;bytes:number;length:number;complete:boolean}>}>('cache/items').then(v=>setCachedItems(v.items||[])).catch(()=>setCachedItems([]))}},[settings]);
   function updateFeatures(patch: Partial<Features>) {
-    const next={...defaultFeatures,...features,...patch,crossfadeSeconds:0};setFeatures(next);
+    const next={...defaultFeatures,...features,...patch};setFeatures(next);
     if(patch.playerMode)setFocusedFull(patch.playerMode==="full");
     void api("preferences",next,"PUT").catch(fail);
   }
@@ -514,19 +583,20 @@ export default function App() {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
+    catalogRequest.current=controller;
     setPage(null);
     setPageError("");
     setLoading(true);
     let path: string;
     if (view.type === "search")
       path = `search?q=${encodeURIComponent(view.query ?? "")}&kind=${view.kind ?? ""}`;
-    else path = `browse?id=${encodeURIComponent(view.id ?? "FEmusic_home")}`;
+    else path = `browse?id=${encodeURIComponent(view.id ?? "FEmusic_home")}${view.params?`&params=${encodeURIComponent(view.params)}`:""}`;
     if (view.type === "library" && !status?.google.connected) {
       setLoading(false);
       return;
     }
     api<Page>(path, undefined, undefined, controller.signal)
-      .then(setPage)
+      .then(value=>{if(!controller.signal.aborted&&catalogRequest.current===controller)setPage(value)})
       .catch((e) => {
         if (e.name !== "AbortError") setPageError(e.message);
       })
@@ -534,11 +604,13 @@ export default function App() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [view, reload, status?.google.connected]);
+  }, [view, reload, status?.google.connected, accountGeneration]);
   useEffect(() => {
     if (fade.current) cancelFade();
     if (audio.current) audio.current.volume = state.volume;
     if (preloaded.current) { const spare=slots.current[preloaded.current.slot]; if(spare)spare.volume=state.volume; }
+    if (nativeModeRef.current && nativeStatusRef.current && nativeStatusRef.current.state !== "stopped" && nativeStatusRef.current.state !== "ended")
+      void setNativeAudioVolume(state.volume).then(updateNativeStatus).catch(fail);
   }, [state.volume]);
 
   function begin(item: Item, context: Item[], mix = false) {
@@ -547,6 +619,7 @@ export default function App() {
       navigate({
         type: "browse",
         title: item.title,
+        kind: item.kind,
         id:
           item.browseId ?? (item.playlistId ? `VL${item.playlistId}` : item.id),
       });
@@ -634,6 +707,53 @@ export default function App() {
     if (intent.current || playing) pausePlayback();
     else playPlayback();
   }
+  async function setExclusiveOutput(enabled: boolean) {
+    if (enabled === nativeModeRef.current) return;
+    if (enabled) {
+      cancelFade();
+      releaseGapless();
+      preloadAbort.current?.abort();
+      preloaded.current = null;
+      setPreloadedID("");
+      nativeHandoff.current = !!playID.current;
+      const resume = playbackPosition();
+      resumePosition.current = resume;
+      positionRef.current = resume;
+      setPosition(resume);
+      for (const media of slots.current) {
+        if (!media) continue;
+        media.pause();
+        media.removeAttribute("src");
+        media.load();
+      }
+      sourceID.current = currentRef.current?.id ?? "";
+      localStorage.setItem("ytmusic.native-exclusive", "true");
+      updateNativeStatus(null);
+      setNativeMode(true);
+      if (intent.current) setNonce((n) => n + 1);
+      return;
+    }
+
+    const resume = nativeStatusRef.current?.position ?? positionRef.current;
+    const isError = nativeStatusRef.current?.state === "error";
+    if (isError) requestPlayback(false);
+    const shouldResume = intent.current && !isError;
+    const activeID = playID.current;
+    try {
+      await stopNativeSession();
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    resumePosition.current = resume;
+    nativeHandoff.current = !!activeID && activeID !== "starting";
+    localStorage.removeItem("ytmusic.native-exclusive");
+    setNativeMode(false);
+    updateNativeStatus(null);
+    positionRef.current = resume;
+    setPosition(resume);
+    if (shouldResume) setNonce((n) => n + 1);
+  }
   function pausePlayback() {
     cancelFade();
     requestPlayback(false);
@@ -646,6 +766,7 @@ export default function App() {
     if (retryTimer.current) clearTimeout(retryTimer.current);
     setResolving(false);
     setBuffering(false);
+    if (nativeModeRef.current) void (nativeStartPending.current?.then(() => nativeAudioControl("pause")) ?? nativeAudioControl("pause")).then(updateNativeStatus).catch(fail);
     persist();
   }
   function stopPlayback() {
@@ -654,16 +775,24 @@ export default function App() {
     if(id&&id!=="starting")endReport.current=api("playback/tick",{id,position:playbackPosition(),playing:false}).then(()=>{}).catch(()=>{});
     generation.current++;
     requestPlayback(false);
+    if (nativeModeRef.current) void stopNativeSession().then(updateNativeStatus).catch(fail);
     playID.current="";
     for(const media of slots.current){if(media){media.pause();if(media===audio.current&&media.readyState>=1)media.currentTime=0}}
     setPlaying(false);setBuffering(false);setResolving(false);positionRef.current=0;setPosition(0);persist();
   }
   function playPlayback() {
     const a = audio.current;
-    if (!currentRef.current || !a) return;
+    if (!currentRef.current) return;
     setFocusedFull(features.playerMode==="full");
     requestPlayback(true);
     retry.current = 0;
+    if (nativeModeRef.current) {
+      const native = nativeStatusRef.current;
+      if (native?.state === "paused") void nativeAudioControl("resume").then(updateNativeStatus).catch(fail);
+      else if (!native || native.state === "stopped" || native.state === "ended" || native.state === "error") setNonce((n) => n + 1);
+      return;
+    }
+    if (!a) return;
     if (sourceID.current === currentRef.current.id && a.src && !a.error)
       a.play().catch((e) => handlePlayRejection(e, generation.current));
     else if (!resolving) setNonce((n) => n + 1);
@@ -710,6 +839,30 @@ export default function App() {
     setServiceWarning("Lagu yang dipilih belum dapat dimuat. Pemutaran akan dicoba lagi saat koneksi kembali atau kamu memilih coba lagi.");
   }
   useEffect(() => {
+    if (!ready || !playbackRequested) return;
+    const items=[current,following].filter((item):item is Item=>needsAudioPreparation(item));
+    const unique=[...new Map(items.map(item=>[item.id,item])).values()];
+    if(!unique.length)return;
+    const controller=new AbortController();
+    const preparingCurrent=needsAudioPreparation(current);
+    void Promise.all(unique.map(async item=>{
+      try{
+        const result=await api<{item:Item}>("playback/prepare",item,undefined,controller.signal);
+        return {original:item,item:{...result.item,queueSource:item.queueSource,recommended:item.recommended,shuffleOrder:item.shuffleOrder}};
+      }catch{return {original:item,item}}
+    })).then(results=>{
+      if(controller.signal.aborted)return;
+      results.forEach(({original})=>audioPrepared.current.add(preparationKey(original)));
+      setAudioPreparationRevision(value=>value+1);
+      setState(previous=>({...previous,queue:previous.queue.map(item=>{
+        const result=results.find(value=>value.original.id===item.id);
+        return result&&result.item.id!==item.id?{...result.item,queueSource:item.queueSource,recommended:item.recommended,shuffleOrder:item.shuffleOrder}:item;
+      })}));
+      if(preparingCurrent)setNonce(value=>value+1);
+    });
+    return()=>controller.abort();
+  },[ready,playbackRequested,current?.id,following?.id,features.musicOnly,accountGeneration]);
+  useEffect(() => {
     const selected = latest.current.queue[latest.current.index];
     const a = audio.current;
     if (retryTimer.current) clearTimeout(retryTimer.current);
@@ -752,11 +905,97 @@ export default function App() {
       }
       return;
     }
+    if(needsAudioPreparation(selected)){
+      releaseGapless();
+      preloadAbort.current?.abort();
+      preloaded.current=null;setPreloadedID("");
+      if(playID.current&&playID.current!=="starting")
+        endReport.current=api("playback/tick",{id:playID.current,position:positionRef.current,playing:false}).then(()=>{}).catch(()=>{});
+      playID.current="";sourceID.current="";setStream(null);
+      for(const media of slots.current){if(media){media.pause();media.removeAttribute("src");media.load()}}
+      if(nativeMode&&nativeStatusRef.current?.state==="playing")preparationPause.current=nativeAudioControl("pause").catch(fail);
+      setResolving(true);setBuffering(true);
+      return;
+    }
+    if (nativeMode) {
+      releaseGapless();
+      preloadAbort.current?.abort();
+      preloaded.current = null;
+      setPreloadedID("");
+      const preserveReport = nativeHandoff.current;
+      nativeHandoff.current = false;
+      const ticket = preserveReport ? generation.current : ++generation.current;
+      const controller = new AbortController();
+      if (!preserveReport && playID.current && playID.current !== "starting") {
+        endReport.current = api("playback/tick", { id: playID.current, position: positionRef.current, playing: false }).then(() => {}).catch(() => {});
+        playID.current = "";
+      } else if (!preserveReport && playID.current === "starting") {
+        playID.current = "";
+      }
+      for (const media of slots.current) {
+        if (!media) continue;
+        media.pause();
+        media.removeAttribute("src");
+        media.load();
+      }
+      sourceID.current = selected.id;
+      setDuration(selected.duration);
+      setResolving(true);
+      setBuffering(true);
+      setPlayError("");
+      const startPos = resumePosition.current > 0 ? resumePosition.current : positionRef.current;
+      resumePosition.current = 0;
+      const starting = preparationPause.current.then(()=>{
+        if(controller.signal.aborted)throw new DOMException("Playback cancelled","AbortError");
+        return startNativeAudio(selected.id, latest.current.quality, startPos, controller.signal);
+      });
+      nativeStartPending.current = starting;
+      starting
+        .then((value) => {
+          if (ticket !== generation.current || controller.signal.aborted) return;
+          updateNativeStatus(value);
+          if (value.mime) {
+            setStream({
+              url: "",
+              mime: value.mime,
+              bitrate: value.bitrate ?? 128000,
+              sampleRate: value.sampleRate ?? "48000",
+              channels: value.channels ?? 2,
+              duration: value.duration || selected.duration,
+            });
+          }
+          setResolving(false);
+          setBuffering(false);
+          void setNativeAudioVolume(latest.current.volume).then(updateNativeStatus).catch(fail);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted || ticket !== generation.current) return;
+          const message = error instanceof Error ? error.message : "Exclusive output tidak dapat dimulai.";
+          updateNativeStatus({ state: "error", outputMode: "exclusive", fallback: "shared-webview-available", input: "loopback relay", output: "PCM16 stereo 48000 Hz", resampled: true, position: positionRef.current, duration: selected.duration, volume: latest.current.volume, volumeMode: "software PCM gain", seekMode: "decode from relay start; discard to target", error: message });
+          setResolving(false);
+          setBuffering(false);
+          setPlaying(false);
+          requestPlayback(false);
+          setPlayError(message);
+        })
+        .finally(() => { if (nativeStartPending.current === starting) nativeStartPending.current = null; });
+      return () => controller.abort();
+    }
     if (gaplessHandoff.current && gapless.current?.current.id === selected.id) {
       gaplessHandoff.current = false;
       sourceID.current = selected.id;
       setStream(gapless.current.current.info);
       setDuration(gapless.current.duration());
+      setResolving(false);
+      setBuffering(false);
+      setPlayError("");
+      void onPlaying();
+      return;
+    }
+    if (crossfadePending.current === selected.id && sourceID.current === selected.id) {
+      crossfadePending.current = "";
+      positionRef.current = a.currentTime;
+      setPosition(a.currentTime);
       setResolving(false);
       setBuffering(false);
       setPlayError("");
@@ -769,7 +1008,8 @@ export default function App() {
     setSeekPreview(null);
     resumePosition.current = positionRef.current;
     a.pause();
-    playID.current = "";
+    if (!nativeHandoff.current) playID.current = "";
+    nativeHandoff.current = false;
     sourceID.current = "";
     setStream(null);
     setResolving(true);
@@ -850,7 +1090,7 @@ export default function App() {
       controller.abort();
       if (retryTimer.current) clearTimeout(retryTimer.current);
     };
-  }, [current, nonce, ready]);
+  }, [current, nonce, ready, nativeMode, features.musicOnly, accountGeneration]);
 
   // Extend an exhausted radio queue before the last song ends, so its first
   // recommendation can enter the same preload/continuous-buffer path.
@@ -879,6 +1119,7 @@ export default function App() {
   }, [ready, current?.id, following?.id, state.autoplay, state.repeat, stream]);
 
   useEffect(() => {
+    if (nativeMode || needsAudioPreparation(following)) return;
     if (gapless.current?.following && gapless.current.following.id !== following?.id)
       fallbackStream();
     if (
@@ -940,7 +1181,7 @@ export default function App() {
         /* A failed background preload never changes active playback. */
       });
     return () => controller.abort();
-  }, [following?.id, current?.id, state.index, state.repeat, state.quality, stream, ready, nonce]);
+  }, [following?.id, current?.id, state.index, state.repeat, state.quality, stream, ready, nonce, nativeMode,features.musicOnly,accountGeneration,audioPreparationRevision]);
   useEffect(
     () => () => {
       releaseGapless();
@@ -967,6 +1208,11 @@ export default function App() {
     setSeekPreview(null);
     setPosition(value);
     positionRef.current = value;
+    if (nativeModeRef.current) {
+      seekPlayback(value);
+      persist();
+      return;
+    }
     if (audio.current) {
       if (audio.current.readyState >= 1) seekPlayback(value);
       else resumePosition.current = value;
@@ -981,7 +1227,12 @@ export default function App() {
     setPlayError("");
     if (currentRef.current?.id) sessionSeen.current.add(currentRef.current.id);
     consecutiveFailures.current = 0;
-    if (playID.current || !currentRef.current) return;
+    if (playID.current) {
+      if (playID.current !== "starting")
+        await api("playback/tick", {id:playID.current,position:playbackPosition(),playing:true}).catch(()=>{});
+      return;
+    }
+    if (!currentRef.current) return;
     playID.current = "starting";
     const item = {
       ...currentRef.current,
@@ -1000,9 +1251,13 @@ export default function App() {
       fail(e);
     }
   }
-  useEffect(()=>{if(crossfadePending.current&&current?.id===crossfadePending.current){crossfadePending.current="";void onPlaying()}},[current?.id]);
   useEffect(() => {
     const timer = setInterval(() => {
+      const native = nativeStatusRef.current;
+      if (nativeModeRef.current && native && playID.current && playID.current !== "starting") {
+        api("playback/tick", { id: playID.current, position: native.position, playing: native.state === "playing" }).catch(() => {});
+        return;
+      }
       const a = audio.current;
       if (a && playID.current && playID.current !== "starting")
         api("playback/tick", {
@@ -1013,6 +1268,38 @@ export default function App() {
     }, 5000);
     return () => clearInterval(timer);
   }, []);
+  useEffect(() => {
+    if (!nativeMode) return;
+    const timer = setInterval(() => {
+      const polledSource=sourceID.current;
+      void nativeAudioStatus().then((value) => {
+        if(nativeStartPending.current||!polledSource||polledSource!==sourceID.current||polledSource!==currentRef.current?.id)return;
+        updateNativeStatus(value);
+        positionRef.current = value.position;
+        setPosition(value.position);
+        if (value.duration > 0) setDuration(value.duration);
+        setPlaying(value.state === "playing");
+        setBuffering(value.state === "starting");
+        if (value.state === "playing" || value.state === "starting") {
+          nativeEndedTrack.current = "";
+        }
+        if (value.state === "playing" && intent.current && playID.current !== "starting" && !playID.current) void onPlaying();
+        if (value.state === "error") {
+          requestPlayback(false);
+          setPlayError(value.error || "Exclusive output berhenti.");
+        }
+        if (value.state === "ended" && currentRef.current && nativeEndedTrack.current !== currentRef.current.id) {
+          nativeEndedTrack.current = currentRef.current.id;
+          const id = playID.current;
+          if (id && id !== "starting") endReport.current = api("playback/tick", { id, position: value.position, playing: false }).then(() => {}).catch(() => {});
+          playID.current = "";
+          requestPlayback(true);
+          void next(true);
+        }
+      }).catch(() => {});
+    }, 250);
+    return () => clearInterval(timer);
+  }, [nativeMode]);
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
     if (current)
@@ -1042,7 +1329,7 @@ export default function App() {
       void next();
     },
     seekto: (event) => {
-      if (audio.current && event.seekTime !== undefined)
+      if ((audio.current || nativeModeRef.current) && event.seekTime !== undefined)
         commitSeek(event.seekTime);
     },
   };
@@ -1122,9 +1409,26 @@ export default function App() {
     });
   }
   function trackMenu(item: Item, index?: number) {
+    const albumIsSaved=albumSaved[item.id]??item.librarySaved;
+    const albumBrowseID=item.browseId?.startsWith("MPRE")?item.browseId:item.id.startsWith("MPRE")?item.id:undefined;
+    const changeAlbum=(saved:boolean)=>void perform("album-library",async()=>{
+      const account=albumAccountRef.current;
+      const result=await api<{accepted:boolean;confirmed:boolean;saved?:boolean}>("album/library",{...(item.playlistId?{playlistId:item.playlistId}:{}),...(albumBrowseID?{browseId:albumBrowseID}:{}),saved});
+      if(account!==albumAccountRef.current)return;
+      if(result.confirmed&&typeof result.saved==="boolean"){
+        const value=result.saved;setAlbumSaved(previous=>({...previous,[item.id]:value}));
+        notifications.show({message:t(features.language,value?"albumSaved":"albumRemoved"),color:"gray"});
+      }else notifications.show({message:t(features.language,"albumUnconfirmed"),color:"yellow"});
+      setReload(value=>value+1);
+    });
+    const editablePlaylistID=item.playlistId||(item.browseId?.startsWith("VL")?item.browseId:"");
     const playlistItems = page?.items ?? [];
     const occurrence = item.setVideoId ? playlistItems.findIndex(x => x.setVideoId === item.setVideoId) : -1;
-    const playlistContext = view.id?.startsWith("VL") && view.id !== "VLLM" && !!item.setVideoId && occurrence >= 0;
+    const playlistContext = index===undefined && view.type==="browse" && view.id?.startsWith("VL") && view.id !== "VLLM" && !!item.setVideoId && occurrence >= 0;
+    const previousOccurrence=playlistItems[occurrence-1]?.setVideoId;
+    const nextOccurrence=playlistItems[occurrence+1]?.setVideoId;
+    const successor=playlistItems[occurrence+2]?.setVideoId;
+    const downKnown=!!nextOccurrence&&(!!successor||occurrence+2===playlistItems.length&&!page?.continuation);
     const reorder = (beforeSetVideoId: string) => void perform("playlist-reorder", async () => {
       await api("playlist/reorder", { playlistId: view.id, setVideoId: item.setVideoId, beforeSetVideoId });
       setReload(n => n + 1);
@@ -1141,8 +1445,8 @@ export default function App() {
           </ActionIcon>
         </Menu.Target>
         <Menu.Dropdown>
-          {item.kind==="playlist"&&item.playlistId&&<><Menu.Item onClick={()=>{const title=window.prompt("Nama playlist",item.title);if(title?.trim())void perform("playlist-edit",async()=>{await api("playlist",{playlistId:item.playlistId,title:title.trim()},"PATCH");setReload(n=>n+1)})}}>Ganti nama</Menu.Item><Menu.Item onClick={()=>{const privacy=window.prompt("Privasi: PRIVATE, UNLISTED, atau PUBLIC","PRIVATE");if(privacy&&["PRIVATE","UNLISTED","PUBLIC"].includes(privacy))void perform("playlist-edit",async()=>{await api("playlist",{playlistId:item.playlistId,privacy},"PATCH");setReload(n=>n+1)})}}>Ubah privasi</Menu.Item><Menu.Item color="red" onClick={()=>{if(window.confirm(`Hapus playlist ${item.title}?`))void perform("playlist-delete",async()=>{await api(`playlist?id=${encodeURIComponent(item.playlistId!)}`,undefined,"DELETE");setReload(n=>n+1)})}}>Hapus playlist</Menu.Item><Menu.Divider/></>}
-          {item.kind==="album"&&<Menu.Item disabled={!status?.google.connected} onClick={()=>void perform("album-save",async()=>{await api("album/library",{playlistId:item.playlistId||item.id,saved:true});notifications.show({message:"Permintaan simpan album dikirim; verifikasi akun diperlukan",color:"yellow"})})}>Simpan album</Menu.Item>}
+          {item.kind==="playlist"&&editablePlaylistID&&<><Menu.Item disabled={!canEditAccount} onClick={()=>setPlaylistAction({kind:"edit",id:editablePlaylistID,title:item.title})}>{t(features.language,"editPlaylist")}</Menu.Item><Menu.Item disabled={!canEditAccount} color="red" onClick={()=>setPlaylistAction({kind:"delete",id:editablePlaylistID,title:item.title})}>{t(features.language,"deletePlaylist")}</Menu.Item><Menu.Divider/></>}
+          {item.kind==="album"&&<>{albumIsSaved!==true&&<Menu.Item disabled={!canEditAccount||busy==="album-library"||!item.playlistId&&!albumBrowseID} onClick={()=>changeAlbum(true)}>{t(features.language,"saveAlbum")}</Menu.Item>}{albumIsSaved!==false&&<Menu.Item disabled={!canEditAccount||busy==="album-library"||!item.playlistId&&!albumBrowseID} onClick={()=>changeAlbum(false)}>{t(features.language,"removeAlbum")}</Menu.Item>}</>}
           {item.kind === "song" && (
             <>
               <Menu.Item
@@ -1198,7 +1502,7 @@ export default function App() {
                     Hapus dari playlist
                   </Menu.Item>
                 )}
-              {playlistContext && <><Menu.Divider/><Menu.Item leftSection={<ArrowUp size={16}/>} disabled={occurrence===0||!status?.google.connected} onClick={()=>reorder(playlistItems[occurrence-1].setVideoId!)}>Pindah ke atas di playlist</Menu.Item><Menu.Item leftSection={<ArrowDown size={16}/>} disabled={occurrence===playlistItems.length-1||!status?.google.connected} onClick={()=>reorder(playlistItems[occurrence+2]?.setVideoId||"")}>Pindah ke bawah di playlist</Menu.Item></>}
+              {playlistContext && <><Menu.Divider/><Menu.Item leftSection={<ArrowUp size={16}/>} disabled={!previousOccurrence||!canEditAccount||busy==="playlist-reorder"} onClick={()=>previousOccurrence&&reorder(previousOccurrence)}>{t(features.language,"playlistMoveUp")}</Menu.Item><Menu.Item leftSection={<ArrowDown size={16}/>} title={!downKnown&&page?.continuation?t(features.language,"loadPlaylistOrder"):undefined} disabled={!downKnown||!canEditAccount||busy==="playlist-reorder"} onClick={()=>downKnown&&reorder(successor||"")}>{t(features.language,"playlistMoveDown")}</Menu.Item></>}
             </>
           )}
           {index !== undefined && (
@@ -1231,8 +1535,14 @@ export default function App() {
       </Menu>
     );
   }
+  function visibleCatalogItems(items: Item[]) {
+    const visible=items.filter(item=>!features.hideVideos||!isMusicVideo(item));
+    if(view.type!=="library")return visible;
+    const value=(item:Item)=>sortBy==="artist"?item.artist:sortBy==="album"?item.album||"":item.title;
+    return visible.sort((a,b)=>value(a).localeCompare(value(b)));
+  }
   function renderRows(items: Item[]) {
-    items=[...items].filter(item=>!features.hideVideos||!isMusicVideo(item)).sort((a,b)=>String(a[sortBy as "title"|"artist"|"album"]||"").localeCompare(String(b[sortBy as "title"|"artist"|"album"]||"")));
+    items=visibleCatalogItems(items);
     return (
       <div className="track-table">
         <div className="table-head">
@@ -1268,7 +1578,7 @@ export default function App() {
               <Cover item={item} size={42} />
               <span>
                 <strong>{item.title}</strong>
-                <small>{[item.artist||"YouTube Music",item.album,item.year||item.releaseDate,item.viewCount!=null?`${t(features.language,"views")} ${item.viewCount.toLocaleString()}`:"",item.likeCount!=null?`${t(features.language,"likes")} ${item.likeCount.toLocaleString()}`:"",item.commentCount!=null?`${t(features.language,"comments")} ${item.commentCount.toLocaleString()}`:""].filter(Boolean).join(" · ")}</small>
+                <small>{[item.artist||"YouTube Music",item.album,item.releaseDate||item.year,item.viewCount!=null?`${t(features.language,"views")} ${item.viewCount.toLocaleString()}`:"",item.likeCount!=null?`${t(features.language,"likes")} ${item.likeCount.toLocaleString()}`:"",item.commentCount!=null?`${t(features.language,"comments")} ${item.commentCount.toLocaleString()}`:""].filter(Boolean).join(" · ")}</small>
               </span>
             </button>
             <span className="album-column type-label">
@@ -1306,7 +1616,8 @@ export default function App() {
       </article>
     ));
   }
-  const isCollection = view.type === "browse";
+  const isArtist=view.type==="browse"&&(view.kind==="artist"||view.id?.startsWith("UC"));
+  const isCollection = view.type === "browse"&&!isArtist;
   return (
     <div className={`app-shell ${state.queueOpen ? "" : "queue-closed"} player-${features.playerMode} theme-${features.theme} ${features.reduceMotion?"reduce-motion":""} font-${features.font}`}>
       {[0, 1].map((slot) => (
@@ -1573,6 +1884,12 @@ export default function App() {
         <HeaderClock />
         <div className="topbar-actions">
           <IconButton
+            label="Buka Mock UI/UX Lab"
+            onClick={() => { window.location.search = "?mock=1"; }}
+          >
+            <Sparkles size={18} color="var(--accent)" />
+          </IconButton>
+          <IconButton
             label="Muat ulang"
             onClick={() => setReload((n) => n + 1)}
           >
@@ -1638,7 +1955,7 @@ export default function App() {
               }}>Putar acak</Button>
             </Group>
           )}
-          {view.type==="library"&&libraryTab==="playlists"&&<Button onClick={()=>setCreatePlaylist(true)}>Buat playlist</Button>}
+          {view.type==="library"&&libraryTab==="playlists"&&<Button disabled={!canEditAccount} onClick={()=>setPlaylistAction({kind:"create"})}>{t(features.language,"createPlaylist")}</Button>}
           {view.type==="library"&&<Group><Select aria-label="Urutkan koleksi" data={[{value:"title",label:"Judul"},{value:"artist",label:"Artis"},{value:"album",label:"Album"}]} value={sortBy} onChange={v=>v&&setSortBy(v)}/><Select aria-label="Tata letak koleksi" data={[{value:"list",label:"Daftar"},{value:"grid",label:"Grid"}]} value={layout} onChange={v=>v&&setLayout(v)}/></Group>}
         </div>
         {view.type === "home" && !status?.google.connected && (
@@ -1736,7 +2053,7 @@ export default function App() {
             </p>
             <Button onClick={() => setLogin(true)}>Masuk Google</Button>
           </div>
-        ) : page && !page.items.length ? (
+        ) : page && !page.items.length&&!page.shelves.some(shelf=>shelf.browseId) ? (
           <div className="empty-state">
             <Search size={38} strokeWidth={1.2} />
             <h2>
@@ -1763,7 +2080,7 @@ export default function App() {
             (view.type === "library" && libraryTab === "songs")) ? (
           renderRows(page.items)
         ) : (
-          page?.shelves.filter(shelf=>!features.hiddenShelves.includes(shelf.title)).map((shelf, index) => {const visibleItems=shelf.items.filter(item=>!features.hideVideos||!isMusicVideo(item));if(!visibleItems.length)return null;return view.type === "home" ? (
+          page?.shelves.filter(shelf=>view.type!=="home"||!features.hiddenShelves.includes(shelf.title)).map((shelf, index) => {const visibleItems=visibleCatalogItems(shelf.items);if(!visibleItems.length&&!shelf.browseId)return null;return view.type === "home" ? (
             <ShelfCarousel key={`${shelf.title}-${index}`} title={shelf.title} count={visibleItems.length}>
               {renderCards(visibleItems, visibleItems)}
             </ShelfCarousel>
@@ -1771,9 +2088,9 @@ export default function App() {
             <section className="music-section" key={`${shelf.title}-${index}`}>
               <div className="section-heading">
                 <h2>{shelf.title}</h2>
-                <span>{shelf.items.length} pilihan</span>
+                <span>{shelf.items.length} pilihan</span>{shelf.browseId&&<Button variant="subtle" size="xs" aria-label={`Lihat semua ${shelf.title}`} onClick={()=>navigate({type:"browse",id:shelf.browseId,title:shelf.title,params:shelf.params})}>Lihat semua</Button>}
               </div>
-              <div className={`music-grid ${view.type==="library"?`library-${layout}`:""}`}>{renderCards(visibleItems.slice(0, 12), visibleItems)}</div>
+              {isArtist&&visibleItems.length>0&&visibleItems.every(item=>item.kind==="song")?renderRows(visibleItems):<div className={`music-grid ${view.type==="library"?`library-${layout}`:""}`}>{renderCards(visibleItems, visibleItems)}</div>}
             </section>
           )})
         )}
@@ -1787,15 +2104,19 @@ export default function App() {
                 onClick={() =>
                   void perform("more", async () => {
                     const token = page.continuation!;
-                    const continuation = await api<Page>(
+                    const owner=catalogRequest.current;
+                    if(!owner||owner.signal.aborted)return;
+                    let continuation:Page;
+                    try{continuation = await api<Page>(
                       `continue?endpoint=${view.type === "search" ? "search" : "browse"}&token=${encodeURIComponent(token)}`,
-                    );
+                      undefined,undefined,owner.signal,
+                    )}catch(error){if(owner.signal.aborted||catalogRequest.current!==owner)return;throw error}
                     setPage((previous) =>
-                      previous?.continuation === token
+                      !owner.signal.aborted&&catalogRequest.current===owner&&previous?.continuation === token
                         ? {
                             ...previous,
                             continuation: continuation.continuation,
-                            items: [...previous.items, ...continuation.items],
+                            items: appendCatalogItems(previous.items,continuation.items),
                             shelves: [
                               ...previous.shelves,
                               ...continuation.shelves,
@@ -1999,6 +2320,9 @@ export default function App() {
               {resolving ? "Menyiapkan audio…" : "Buffering…"}
             </div>
           )}
+          {nativeMode && <Text size="xs" c="dimmed" role="status">Exclusive · PCM 48 kHz · FFmpeg resample · software volume · bukan bit-perfect · posisi {time(nativeStatus?.position ?? position)}{nativeStatus?.state === "error" ? ` · ${nativeStatus.error}` : ""}</Text>}
+          {nativeMode && <Text size="xs" c="yellow">Crossfade dinonaktifkan selama exclusive output. Preferensi tetap tersimpan untuk shared playback.</Text>}
+          {nativeMode && nativeStatus?.state === "error" && <Button size="xs" variant="light" onClick={() => void setExclusiveOutput(false)}>Lanjutkan di shared output pada {time(nativeStatus.position)}</Button>}
           <div className="seek-row">
             <span>{time(seekPreview ?? position)}</span>
             <Slider
@@ -2022,6 +2346,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-tools">
+          <Switch aria-label="Exclusive output" checked={nativeMode} onChange={(event) => void setExclusiveOutput(event.currentTarget.checked)} size="sm" />
           <IconButton label="Stop" onClick={stopPlayback}><Square size={16} fill="currentColor"/></IconButton>
           <IconButton label="Fullscreen" onClick={toggleFullscreen}><ExternalLink size={17}/></IconButton>
           <IconButton label="Lirik" active={lyricsOpen} onClick={()=>setLyricsOpen(true)}><Music2 size={18}/></IconButton>
@@ -2079,7 +2404,7 @@ export default function App() {
         )}
       </footer>
       <Modal opened={lyricsOpen} onClose={()=>setLyricsOpen(false)} title={current?.title||t(features.language,"lyrics")} centered size="lg"><LyricsPanel item={current} position={position} seek={seekPlayback} reduceMotion={features.reduceMotion} language={features.language}/></Modal>
-      <Modal opened={createPlaylist} onClose={()=>setCreatePlaylist(false)} title="Buat playlist"><Stack><TextInput label="Nama playlist" value={playlistName} onChange={e=>setPlaylistName(e.currentTarget.value)}/><Button disabled={!playlistName.trim()} onClick={()=>void perform("playlist-create",async()=>{const created=await api<{playlistId:string}>("playlist/create",{title:playlistName,description:"",privacy:"PRIVATE"});if(!created.playlistId)throw new Error("Layanan tidak mengembalikan ID playlist");setCreatePlaylist(false);setPlaylistName("");setReload(n=>n+1)})}>Buat</Button></Stack></Modal>
+      {playlistAction&&canEditAccount&&<PlaylistEditor key={`${accountGeneration}:${playlistAction.kind}`} action={playlistAction} language={features.language} onClose={()=>setPlaylistAction(null)} onSaved={()=>{setPlaylistAction(null);setReload(value=>value+1)}}/>}
       <Modal
         opened={login}
         onClose={closeGoogleLogin}
@@ -2214,7 +2539,7 @@ export default function App() {
               {Array.from(new Set(page?.shelves.map(s=>s.title)||[])).map(title=><Switch key={title} label={title} checked={!features.hiddenShelves.includes(title)} onChange={e=>updateFeatures({hiddenShelves:e.currentTarget.checked?features.hiddenShelves.filter(v=>v!==title):[...features.hiddenShelves,title]})}/>)}
               <Select label={t(features.language,"playbackMode")} data={[{value:"full",label:t(features.language,"full")},{value:"compact",label:t(features.language,"compact")}]} value={features.playerMode} onChange={v=>{if(v)updateFeatures({playerMode:v as Features["playerMode"]})}} />
               <Switch label={t(features.language,"reduceMotion")} checked={features.reduceMotion} onChange={e=>updateFeatures({reduceMotion:e.currentTarget.checked})}/>
-              <Text size="sm" c="dimmed">{t(features.language,"crossfadeDisabled")}</Text>
+              <Text size="sm">Crossfade: {features.crossfadeSeconds} s</Text><Slider min={0} max={12} step={1} value={features.crossfadeSeconds} onChange={v=>updateFeatures({crossfadeSeconds:v})} thumbLabel="Crossfade" disabled={nativeMode}/>
               <Select label={t(features.language,"theme")} data={[{value:"system",label:t(features.language,"system")},{value:"light",label:t(features.language,"light")},{value:"dark",label:t(features.language,"dark")}]} value={features.theme} onChange={v=>{if(v)updateFeatures({theme:v as Features["theme"]})}}/>
               <Select
                 label={t(features.language,"audioQuality")}
@@ -2279,25 +2604,6 @@ export default function App() {
                       });
                     }}
                   />
-                  <Text size="sm" c="dimmed">
-                    {status.lastfm.pending} {t(features.language,"scrobblesPending")}
-                  </Text>
-                  {status.lastfm.error && (
-                    <Alert color="yellow">{status.lastfm.error}</Alert>
-                  )}
-                  <Button
-                    variant="subtle"
-                    color="red"
-                    loading={busy === "lastfm-disconnect"}
-                    onClick={() =>
-                      void perform("lastfm-disconnect", async () => {
-                        await api("lastfm/disconnect", {});
-                        await refreshStatus();
-                      })
-                    }
-                  >
-                    {t(features.language,"lastfmDisconnect")}
-                  </Button>
                 </>
               ) : (
                 <>
@@ -2367,13 +2673,19 @@ export default function App() {
                   </Button>
                 </>
               )}
+              {(status?.lastfm.connected||(status?.lastfm.pending||0)>0)&&<>
+                <Text size="sm" c="dimmed">{status?.lastfm.pending} {t(features.language,"scrobblesPending")}</Text>
+                {!!status?.lastfm.held&&<Alert color="yellow"><Text fw={600}>{status.lastfm.held} {t(features.language,"heldSubmissions")}</Text>{t(features.language,"lastfmHeldNote")}</Alert>}
+                <Button variant="subtle" color="red" loading={busy==="lastfm-disconnect"} onClick={()=>void perform("lastfm-disconnect",async()=>{try{await api("lastfm/disconnect",{})}finally{await refreshStatus()}})}>{t(features.language,"lastfmDisconnect")}</Button>
+              </>}
+              {status?.lastfm.error&&<Alert color="yellow">{status.lastfm.error}</Alert>}
               <Text size="xs" c="dimmed">
                 {t(features.language,"scrobbleNote")}
               </Text>
             </Stack>
           </Tabs.Panel>
           <Tabs.Panel value="library-tools"><Stack><Group justify="space-between"><Text>{t(features.language,"history")}</Text><Button size="xs" variant="subtle" onClick={()=>void perform("clear-history",async()=>{await api("search-history",undefined,"DELETE");setSearchHistory([])})}>{t(features.language,"clearHistory")}</Button></Group>{searchHistory.slice(0,10).map((q,i)=><Button key={`${q}-${i}`} variant="subtle" justify="space-between" onClick={()=>{setSearch(q);setSettings(false);navigate({type:"search",title:"Hasil pencarian",query:q,kind:""})}}>{q}</Button>)}<Divider/><Text size="sm">{t(features.language,"cacheAudio")}: {cacheInfo?`${(cacheInfo.audio.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.audio.maxBytes/1048576).toFixed(0)} MiB`:t(features.language,"unavailable")} · {t(features.language,"cacheImages")}: {cacheInfo?`${(cacheInfo.images.usedBytes/1048576).toFixed(1)} / ${(cacheInfo.images.maxBytes/1048576).toFixed(0)} MiB`:t(features.language,"unavailable")}</Text><Group><Button color="red" variant="light" disabled={!cacheInfo?.audio.usedBytes} onClick={()=>void perform("clear-audio-cache",async()=>{await api("cache?namespace=audio",undefined,"DELETE");setCacheInfo({...cacheInfo!,audio:{...cacheInfo!.audio,usedBytes:0}});void api<{items:typeof cachedItems}>("cache/items").then(v=>setCachedItems(v.items||[]))})}>{t(features.language,"clearAudio")}</Button><Button color="red" variant="light" disabled={!cacheInfo?.images.usedBytes} onClick={()=>void perform("clear-image-cache",async()=>{await api("cache?namespace=images",undefined,"DELETE");setCacheInfo({...cacheInfo!,images:{...cacheInfo!.images,usedBytes:0}})})}>{t(features.language,"clearImages")}</Button></Group><Text fw={600}>{t(features.language,"cachedRenditions")}</Text>{cachedItems.length?cachedItems.map(x=><Text size="sm" key={`${x.id}-${x.itag}`}>{x.title} · {x.artist} · {(x.bytes/1048576).toFixed(1)} MiB · {x.complete?"Complete":"Partial"}</Text>):<Text size="sm" c="dimmed">{t(features.language,"noCacheItems")}</Text>}<Button onClick={()=>setReplayOpen(true)}>{t(features.language,"openReplay")}</Button><Button onClick={async()=>{const backup=await api<unknown>("backup");const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:"application/json"}));a.download="ytmusic-backup.json";a.click();URL.revokeObjectURL(a.href)}}>{t(features.language,"backup")}</Button><TextInput type="file" accept="application/json" aria-label={t(features.language,"importBackup")} onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){fail(new Error(t(features.language,"backupTooLarge")));return}void file.text().then(raw=>{const data:unknown=JSON.parse(raw);if(!data||typeof data!=="object"||!("version" in data)||!("state" in data)||!("listeningHistory" in data))throw new Error(t(features.language,"invalidBackup"));if(window.confirm(t(features.language,"restoreBackup")))return api("backup",data).then(()=>location.reload())}).catch(fail)}}/></Stack></Tabs.Panel>
-          <Tabs.Panel value="replay"><ReplayView events={replayEvents} period={replayPeriod} onPeriod={setReplayPeriod} genreEnabled={features.genreEnabled} language={features.language} exportCard={()=>{const r=aggregateReplay(replayEvents,replayPeriod);const canvas=document.createElement("canvas");canvas.width=1200;canvas.height=630;const c=canvas.getContext("2d");if(!c)return;c.fillStyle="#161616";c.fillRect(0,0,1200,630);c.fillStyle="#fff";c.font="bold 58px sans-serif";c.fillText("Your Replay",64,100);c.font="30px sans-serif";c.fillText(`${r.plays} plays · ${(r.seconds/3600).toFixed(1)} hours · ${r.unique} tracks`,64,180);c.font="24px sans-serif";r.songs.slice(0,8).forEach((x,i)=>c.fillText(`${i+1}. ${x.name} · ${x.plays}`,64,250+i*42));const a=document.createElement("a");a.download="replay.png";a.href=canvas.toDataURL("image/png");a.click()}}/></Tabs.Panel>
+          <Tabs.Panel value="replay"><ReplayView events={replayEvents} period={replayPeriod} onPeriod={setReplayPeriod} genreEnabled={features.genreEnabled} language={features.language} exportCard={()=>{const r=aggregateReplay(replayEvents,replayPeriod);const canvas=document.createElement("canvas");canvas.width=1200;canvas.height=630;const c=canvas.getContext("2d");if(!c)return;c.fillStyle="#161616";c.fillRect(0,0,1200,630);c.fillStyle="#fff";c.font="bold 58px sans-serif";c.fillText("Your Replay",64,100);c.font="30px sans-serif";c.fillText(`${r.plays} plays · ${(r.seconds/3600).toFixed(1)} hours · ${r.unique} tracks`,64,180);c.font="24px sans-serif";r.songs.slice(0,8).forEach((x,i)=>c.fillText(`${i+1}. ${x.name}${x.artist?` · ${x.artist}`:""} · ${x.plays}`,64,250+i*42));const a=document.createElement("a");a.download="replay.png";a.href=canvas.toDataURL("image/png");a.click()}}/></Tabs.Panel>
         </Tabs>
       </Modal>
       <Modal
@@ -2384,32 +2696,39 @@ export default function App() {
         size="sm"
       >
         <Stack>
-          <Text fw={600}>{current?.title}</Text>
-          {stream ? (
-            <>
-              <div className="audio-detail">
-                <span>Format</span>
-                <strong>{stream.mime}</strong>
-              </div>
-              <div className="audio-detail">
-                <span>Bitrate</span>
-                <strong>{Math.round(stream.bitrate / 1000)} kbps</strong>
-              </div>
-              <div className="audio-detail">
-                <span>Sample rate</span>
-                <strong>{stream.sampleRate || "Tidak tersedia"} Hz</strong>
-              </div>
-              <div className="audio-detail">
-                <span>Channel</span>
-                <strong>{stream.channels || "Tidak tersedia"}</strong>
-              </div>
-              <div className="audio-detail"><span>Output</span><strong>Shared WebView · format output tidak diekspos</strong></div>
-            </>
-          ) : (
-            <Text size="sm" c="dimmed">
-              Informasi tersedia setelah stream berhasil dimuat.
-            </Text>
-          )}
+          <Text fw={600}>{current?.title ?? "Tidak ada lagu yang aktif"}</Text>
+          <div className="audio-detail">
+            <span>Sumber</span>
+            <strong>{current ? "YouTube Music (relay lokal)" : "Tidak tersedia"}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Codec</span>
+            <strong>{stream?.mime ? parseCodec(stream.mime) : (nativeMode ? "Opus" : "Tidak tersedia")}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Bitrate</span>
+            <strong>{stream?.bitrate ? `${Math.round(stream.bitrate / 1000)} kbps` : (nativeMode ? "Variabel (auto)" : "Tidak tersedia")}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Sample rate</span>
+            <strong>{stream?.sampleRate ? `${stream.sampleRate} Hz` : (nativeMode ? "48000 Hz" : "Tidak tersedia")}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Channel & Bit depth</span>
+            <strong>{stream?.channels ? `${stream.channels} channel · 16-bit` : (nativeMode ? "2 channel · 16-bit PCM" : "Tidak tersedia")}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Format output</span>
+            <strong>{nativeMode ? (nativeStatus?.output || "PCM16 stereo 48000 Hz") : "Shared WebView (sistem mixer)"}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Exclusive mode</span>
+            <strong>{nativeMode ? "Aktif (WASAPI Exclusive)" : "Nonaktif (Shared)"}</strong>
+          </div>
+          <div className="audio-detail">
+            <span>Pemrosesan aktif</span>
+            <strong>{nativeMode ? `FFmpeg resample (48 kHz PCM16) · software gain (${Math.round((nativeStatus?.volume ?? state.volume) * 100)}%) · bukan bit-perfect` : `Browser HTMLAudioElement · sistem mixer (${Math.round(state.volume * 100)}%)`}</strong>
+          </div>
         </Stack>
       </Modal>
       <Modal

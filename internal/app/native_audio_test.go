@@ -72,6 +72,36 @@ func TestNativeAudioControlsSeekPositionAndStop(t *testing.T) {
 	}
 }
 
+func TestNativeAudioStartWithSeekAndMetadata(t *testing.T) {
+	if _, err := execLookPathFFmpeg(); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/audio/fixture" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write(testToneWAV(3 * 48000))
+	}))
+	defer server.Close()
+	controller := &nativeAudioController{drain: pacedTestDrain}
+	if err := controller.start(server.URL+"/api/audio/fixture", 3, 1.2); err != nil {
+		t.Fatal(err)
+	}
+	controller.setStreamInfo("audio/webm; codecs=\"opus\"", 160000, "48000", 2)
+	waitNativeState(t, controller, "playing")
+	snap := controller.snapshot()
+	if snap.Position < 1.2 {
+		t.Fatalf("position = %.3f, want >= 1.2", snap.Position)
+	}
+	if snap.Mime != "audio/webm; codecs=\"opus\"" || snap.Bitrate != 160000 || snap.SampleRate != "48000" || snap.Channels != 2 {
+		t.Fatalf("stream metadata mismatch: %+v", snap)
+	}
+	controller.stop()
+	waitNativeState(t, controller, "stopped")
+}
+
 func execLookPathFFmpeg() (string, error) { return exec.LookPath("ffmpeg") }
 
 func waitNativeState(t *testing.T, c *nativeAudioController, state string) {

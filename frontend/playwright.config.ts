@@ -1,4 +1,10 @@
 import { defineConfig } from "@playwright/test";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60000,
@@ -10,4 +16,12 @@ export default defineConfig({
   },
   reporter: "list",
   outputDir: "../artifacts/playwright",
+  webServer: {
+    command: "npm run dev",
+    url: "http://127.0.0.1:5173",
+    reuseExistingServer: true,
+    timeout: 60000,
+    cwd: __dirname,
+  },
 });
+

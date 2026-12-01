@@ -5,33 +5,43 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"ytmusic-desktop/internal/model"
 )
 
 type ItemMetadata struct {
 	ReleaseDate                        string
 	Year                               int
-	ViewCount, LikeCount, CommentCount int64
+	ViewCount, LikeCount, CommentCount *int64
 	MusicVideoType                     string
 }
 
 var yearPattern = regexp.MustCompile(`\b(?:19|20)\d{2}\b`)
 var numberPattern = regexp.MustCompile(`(?i)^\s*([\d,.]+)\s*([KMB])?`)
 
-func numberValue(v any) int64 {
+func numberValue(v any) *int64 {
 	if n, ok := v.(float64); ok && n >= 0 && n < 9e18 {
-		return int64(n)
+		value := int64(n)
+		return &value
 	}
 	if n, ok := v.(int64); ok && n >= 0 {
-		return n
+		return &n
 	}
-	m := numberPattern.FindStringSubmatch(strings.TrimSpace(str(v)))
+	if n, ok := v.(int); ok && n >= 0 {
+		value := int64(n)
+		return &value
+	}
+	label := str(v)
+	if label == "" {
+		label = text(v)
+	}
+	m := numberPattern.FindStringSubmatch(strings.TrimSpace(label))
 	if len(m) == 0 {
-		return 0
+		return nil
 	}
 	base, e := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
 	if e != nil {
-		return 0
+		return nil
 	}
 	if m[2] != "" {
 		switch strings.ToUpper(m[2]) {
@@ -44,45 +54,49 @@ func numberValue(v any) int64 {
 		}
 	}
 	if base < 0 || base > 9e18 {
-		return 0
+		return nil
 	}
-	return int64(base)
+	value := int64(base)
+	return &value
 }
 func metadataFromRenderer(v any) ItemMetadata {
 	var out ItemMetadata
+	dateRank := 0
 	walk(v, func(m map[string]any) bool {
 		if out.MusicVideoType == "" {
 			out.MusicVideoType = str(m["musicVideoType"])
 		}
-		if out.ReleaseDate == "" {
-			for _, k := range []string{"releaseDate", "releaseDateText", "yearText"} {
-				if x := text(m[k]); x != "" {
+		{
+			for i, k := range []string{"releaseDate", "releaseDateText", "yearText", "year"} {
+				rank := 4 - i
+				x := str(m[k])
+				if x == "" {
+					x = text(m[k])
+				}
+				if k == "year" && x == "" {
+					if n := numberValue(m[k]); n != nil {
+						x = strconv.FormatInt(*n, 10)
+					}
+				}
+				if x != "" && rank > dateRank {
 					if y := yearPattern.FindString(x); y != "" {
 						out.ReleaseDate = x
 						out.Year, _ = strconv.Atoi(y)
+						dateRank = rank
 						break
 					}
 				}
 			}
 		}
-		if out.Year == 0 {
-			if x := yearPattern.FindString(text(m["year"])); x != "" {
-				out.Year, _ = strconv.Atoi(x)
-			}
-		}
 		for _, field := range []struct {
 			key string
-			dst *int64
+			dst **int64
 		}{{"viewCount", &out.ViewCount}, {"likeCount", &out.LikeCount}, {"commentCount", &out.CommentCount}} {
-			if *field.dst == 0 {
+			if *field.dst == nil {
 				*field.dst = numberValue(m[field.key])
-				if *field.dst == 0 {
-					*field.dst = numberValue(str(m[field.key]))
-				}
 			}
-			label := strings.ToLower(text(m[field.key+"Text"]))
-			if *field.dst == 0 && label != "" {
-				*field.dst = numberValue(label)
+			if *field.dst == nil {
+				*field.dst = numberValue(m[field.key+"Text"])
 			}
 		}
 		return false
@@ -124,7 +138,7 @@ func canonical(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	var b strings.Builder
 	for _, r := range s {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
 			b.WriteRune(r)
 		}
 	}

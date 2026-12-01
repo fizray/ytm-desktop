@@ -10,6 +10,7 @@ export type Item = {
   playlistId?: string;
   setVideoId?: string;
   liked?: boolean;
+  librarySaved?: boolean;
   recommended?: boolean;
   shuffleOrder?: number;
   queueSource?: "manual";
@@ -21,7 +22,7 @@ export type Item = {
   likeCount?: number;
   commentCount?: number;
 };
-export type Shelf = { title: string; items: Item[] };
+export type Shelf = { title: string; items: Item[]; browseId?:string; params?:string };
 export type Page = {
   title: string;
   shelves: Shelf[];
@@ -51,10 +52,11 @@ export type Status = {
     user: string;
     paused: boolean;
     pending: number;
+    held?: number;
     error?: string;
   };
   integrations?: {
-    listenbrainz: { configured: boolean; paused: boolean; pending: number; error?: string };
+    listenbrainz: { configured: boolean; paused: boolean; pending: number; held?:number; error?: string };
     discord: { configured: boolean; connected: boolean; error?: string };
     preferences?: { listenBrainzEnabled: boolean; discordEnabled: boolean; discordClientId: string; discordActivity: "track" | "artist" | "app"; discordShowButtons: boolean };
   };
@@ -68,6 +70,24 @@ export type StreamInfo = {
   sampleRate: string;
   channels: number;
   duration: number;
+};
+export type NativeAudioStatus = {
+  state: "starting" | "playing" | "paused" | "stopped" | "ended" | "error";
+  outputMode: "exclusive";
+  fallback: "shared-webview-available";
+  input: string;
+  output: "PCM16 stereo 48000 Hz";
+  resampled: boolean;
+  position: number;
+  duration: number;
+  volume: number;
+  volumeMode: "software PCM gain";
+  seekMode: string;
+  mime?: string;
+  bitrate?: number;
+  sampleRate?: string;
+  channels?: number;
+  error?: string;
 };
 export type Features = { version:number; hiddenShelves:string[]; hideVideos:boolean; musicOnly:boolean; theme:"system"|"light"|"dark"; font:"system"|"sans"|"serif"; reduceMotion:boolean; playerMode:"full"|"compact"; language:string; crossfadeSeconds:number;audioCacheBytes:number;imageCacheBytes:number;scrobbleMinTrackSeconds:number;scrobbleMinListenedSeconds:number;scrobbleMinPercent:number;scrobblePrimaryArtist:boolean;listenBrainzEnabled:boolean;discordEnabled:boolean;discordClientId:string;discordActivity:"track"|"artist"|"app";discordShowButtons:boolean;lyricsProviders:string[];lyricsDisabled:Record<string,boolean>;lyricsPreferWords:boolean;lyricsOffsetSeconds:number;lyricsTranslationUrl:string;lyricsTranslationTarget:string;lyricsRomanizationUrl:string;lyricsRomanizationLanguage:string;artworkProviders:string[];artworkDisabled:Record<string,boolean>;artworkDisableOnMetered:boolean;artworkMetered:boolean;appleMusicStorefront:string;signatureBaseUrl:string;genreEnabled:boolean };
 export type ListeningEvent={sessionId:string;trackId:string;title:string;artist:string;album?:string;startedAt:string;durationSeconds:number};

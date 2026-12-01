@@ -10,6 +10,62 @@ import (
 	"ytmusic-desktop/internal/store"
 )
 
+func TestBackupRejectsDuplicateListeningSessionsBeforeMutation(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.recordSearch("fixture query")
+	e := store.ListeningEvent{SessionID: "fixture-session", TrackID: "fixture-track", Title: "Song", Artist: "Artist", StartedAt: time.Now().UTC(), DurationSeconds: 30}
+	if err = b.LocalHistory.Record(e); err != nil {
+		t.Fatal(err)
+	}
+	h := b.Handler(nil)
+	request := func(method, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/api/backup", strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	before := request("GET", "").Body.String()
+	var bundle map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(before), &bundle); err != nil {
+		t.Fatal(err)
+	}
+	bundle["listeningHistory"], _ = json.Marshal(store.ListeningHistory{Version: 1, Events: []store.ListeningEvent{e, e}})
+	features := b.featureSnapshot()
+	features.Theme = "dark"
+	bundle["features"], _ = json.Marshal(features)
+	payload, _ := json.Marshal(bundle)
+	w := request("POST", string(payload))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "duplicate") {
+		t.Fatalf("duplicate backup accepted: %d %s", w.Code, w.Body.String())
+	}
+	if after := request("GET", "").Body.String(); after != before {
+		t.Fatal("invalid backup changed exported state")
+	}
+}
+
+func TestFreshBackupCanBeImportedWithoutSearchHistory(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := b.Handler(nil)
+	r := httptest.NewRequest("GET", "/api/backup", nil)
+	r.Header.Set("X-YTM-Client", "desktop")
+	export := httptest.NewRecorder()
+	h.ServeHTTP(export, r)
+	r = httptest.NewRequest("POST", "/api/backup", strings.NewReader(export.Body.String()))
+	r.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("fresh backup cannot round-trip: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestBackupIncludesPreferencesAndRejectsInvalidBeforeMutation(t *testing.T) {
 	b, e := New(t.TempDir())
 	if e != nil {

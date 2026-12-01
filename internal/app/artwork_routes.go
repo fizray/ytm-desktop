@@ -23,6 +23,46 @@ func (b *Backend) configureArtwork(f Features) {
 	b.AppleMusic.SetStorefront(f.AppleMusicStorefront)
 }
 func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/artwork/signature/image", func(w http.ResponseWriter, r *http.Request) {
+		f := b.featureSnapshot()
+		if f.SignatureBaseURL == "" {
+			failure(w, 503, errors.New("signature service is not configured"))
+			return
+		}
+		base, err := url.Parse(f.SignatureBaseURL)
+		if err != nil || safeSignatureURL(f.SignatureBaseURL) != nil {
+			failure(w, 400, errors.New("signature service URL invalid"))
+			return
+		}
+		allowed := func(u *url.URL) bool {
+			return u.Scheme == "https" && u.User == nil && strings.EqualFold(u.Host, base.Host)
+		}
+		client := &http.Client{Timeout: 8 * time.Second}
+		if b.Signature.HTTP != nil {
+			*client = *b.Signature.HTTP
+			client.Timeout = 8 * time.Second
+		}
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || !allowed(req.URL) {
+				return errors.New("signature image redirect denied")
+			}
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)
+		defer cancel()
+		data, mime, err := cacheImageWithPolicy(ctx, b.ImageCache, client, r.URL.Query().Get("url"), allowed, !(f.ArtworkMetered && f.ArtworkDisableOnMetered))
+		if err != nil {
+			if errors.Is(err, errImageNetworkDisabled) {
+				failure(w, 403, err)
+				return
+			}
+			failure(w, 400, err)
+			return
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	})
 	mux.HandleFunc("GET /api/artwork/preferences", func(w http.ResponseWriter, r *http.Request) {
 		f := b.featureSnapshot()
 		jsonOut(w, map[string]any{"providers": f.ArtworkProviders, "disabled": f.ArtworkDisabled, "disableOnMetered": f.ArtworkDisableOnMetered, "metered": f.ArtworkMetered, "appleMusic": map[string]any{"configured": b.AppleMusic.Configured(), "storefront": f.AppleMusicStorefront}, "signature": map[string]any{"configured": f.SignatureBaseURL != "", "baseUrl": f.SignatureBaseURL}, "genreEnabled": f.GenreEnabled})
@@ -114,16 +154,18 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("PUT /api/artwork/signature", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
-			BaseURL string `json:"baseUrl"`
-			APIKey  string `json:"apiKey"`
+			BaseURL string  `json:"baseUrl"`
+			APIKey  *string `json:"apiKey"`
 		}
-		if decode(r, &v) != nil || safeSignatureURL(v.BaseURL) != nil || len(v.APIKey) > 4096 {
+		if decode(r, &v) != nil || safeSignatureURL(v.BaseURL) != nil || v.APIKey != nil && (len(*v.APIKey) > 4096 || strings.ContainsAny(*v.APIKey, "\r\n")) {
 			failure(w, 400, errors.New("signature API configuration invalid"))
 			return
 		}
-		if e := b.Store.SaveSecret("artwork-signature", v.APIKey); e != nil {
-			failure(w, 500, e)
-			return
+		if v.APIKey != nil {
+			if e := b.Store.SaveSecret("artwork-signature", *v.APIKey); e != nil {
+				failure(w, 500, e)
+				return
+			}
 		}
 		b.mu.Lock()
 		next := b.Features
@@ -173,7 +215,9 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		result, statuses := b.Artwork.Lookup(ctx, q)
 		f := b.featureSnapshot()
 		var signStatus artwork.Status
-		if f.SignatureBaseURL != "" && q.Artist != "" {
+		if f.ArtworkMetered && f.ArtworkDisableOnMetered {
+			signStatus = artwork.Status{Provider: "signature", Enabled: false, State: "metered-disabled"}
+		} else if f.SignatureBaseURL != "" && q.Artist != "" {
 			var key string
 			_ = b.Store.LoadSecret("artwork-signature", &key)
 			signature, e := b.Signature.Lookup(ctx, f.SignatureBaseURL, q.Artist, key)

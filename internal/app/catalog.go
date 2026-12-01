@@ -1,9 +1,12 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
+	"unicode"
 
 	"ytmusic-desktop/internal/music"
 )
@@ -149,17 +152,17 @@ func (b *Backend) registerCatalog(mux *http.ServeMux) {
 			return
 		}
 		var v struct {
-			ID         string `json:"playlistId"`
-			SetVideoID string `json:"setVideoId"`
-			Before     string `json:"beforeSetVideoId"`
+			ID         string  `json:"playlistId"`
+			SetVideoID string  `json:"setVideoId"`
+			Before     *string `json:"beforeSetVideoId"`
 		}
-		if decode(r, &v) != nil || !validPlaylistID(v.ID) || v.SetVideoID == "" || len(v.SetVideoID) > 300 || len(v.Before) > 300 {
+		if decode(r, &v) != nil || !validPlaylistID(v.ID) || !validPlaylistOccurrence(v.SetVideoID) || v.Before == nil || *v.Before != "" && !validPlaylistOccurrence(*v.Before) || v.Before != nil && *v.Before == v.SetVideoID {
 			failure(w, 400, errors.New("Urutan playlist tidak valid"))
 			return
 		}
 		action := map[string]any{"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": v.SetVideoID}
-		if v.Before != "" {
-			action["movedSetVideoIdSuccessor"] = v.Before
+		if *v.Before != "" {
+			action["movedSetVideoIdSuccessor"] = *v.Before
 		}
 		raw, e := b.Music.Request(r.Context(), "browse/edit_playlist", map[string]any{"playlistId": strings.TrimPrefix(v.ID, "VL"), "actions": []any{action}})
 		if e != nil || raw["status"] != "STATUS_SUCCEEDED" {
@@ -176,18 +179,36 @@ func (b *Backend) registerCatalog(mux *http.ServeMux) {
 			return
 		}
 		var v struct {
-			ID    string `json:"playlistId"`
-			Saved bool   `json:"saved"`
+			ID       string `json:"playlistId"`
+			BrowseID string `json:"browseId"`
+			Saved    *bool  `json:"saved"`
 		}
-		if decode(r, &v) != nil || !validPlaylistID(v.ID) {
+		if decode(r, &v) != nil || v.Saved == nil || v.ID == "" && v.BrowseID == "" || v.ID != "" && (!validPlaylistID(v.ID) || strings.HasPrefix(strings.TrimPrefix(v.ID, "VL"), "MPRE")) || v.BrowseID != "" && (!strings.HasPrefix(v.BrowseID, "MPRE") || !validPlaylistID(v.BrowseID)) {
 			failure(w, 400, errors.New("Album ID tidak valid"))
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		if v.BrowseID != "" {
+			page, err := b.Music.Request(ctx, "browse", map[string]any{"browseId": v.BrowseID})
+			if err != nil {
+				failure(w, 502, err)
+				return
+			}
+			id, _ := music.ParseAlbumLibraryPage(page)
+			if id != "" {
+				v.ID = id
+			}
+		}
+		if !validPlaylistID(v.ID) || strings.HasPrefix(strings.TrimPrefix(v.ID, "VL"), "MPRE") {
+			failure(w, 502, errors.New("Target playlist album belum tersedia"))
+			return
+		}
 		endpoint := "like/removelike"
-		if v.Saved {
+		if *v.Saved {
 			endpoint = "like/like"
 		}
-		raw, e := b.Music.Request(r.Context(), endpoint, map[string]any{"target": map[string]any{"playlistId": strings.TrimPrefix(v.ID, "VL")}})
+		raw, e := b.Music.Request(ctx, endpoint, map[string]any{"target": map[string]any{"playlistId": strings.TrimPrefix(v.ID, "VL")}})
 		if e != nil {
 			failure(w, 502, e)
 			return
@@ -196,7 +217,18 @@ func (b *Backend) registerCatalog(mux *http.ServeMux) {
 			failure(w, 502, errors.New("Album library action was not confirmed"))
 			return
 		}
-		jsonOut(w, map[string]bool{"ok": true})
+		result := map[string]any{"accepted": true, "confirmed": false}
+		if v.BrowseID != "" {
+			page, err := b.Music.Request(ctx, "browse", map[string]any{"browseId": v.BrowseID})
+			if err == nil {
+				id, saved := music.ParseAlbumLibraryPage(page)
+				if saved != nil && strings.TrimPrefix(id, "VL") == strings.TrimPrefix(v.ID, "VL") && *saved == *v.Saved {
+					result["confirmed"] = true
+					result["saved"] = *saved
+				}
+			}
+		}
+		jsonOut(w, result)
 	})
 }
 
@@ -211,4 +243,8 @@ func validPlaylistID(id string) bool {
 		}
 	}
 	return true
+}
+
+func validPlaylistOccurrence(value string) bool {
+	return value != "" && len(value) <= 300 && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
 }

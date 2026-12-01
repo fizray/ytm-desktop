@@ -27,6 +27,10 @@ type nativeAudioStatus struct {
 	Volume     float64 `json:"volume"`
 	VolumeMode string  `json:"volumeMode"`
 	SeekMode   string  `json:"seekMode"`
+	Mime       string  `json:"mime,omitempty"`
+	Bitrate    int     `json:"bitrate,omitempty"`
+	SampleRate string  `json:"sampleRate,omitempty"`
+	Channels   int     `json:"channels,omitempty"`
 	Error      string  `json:"error,omitempty"`
 }
 
@@ -43,7 +47,16 @@ type nativeAudioController struct {
 	drain      func(io.Reader, <-chan nativeaudio.Control, func(uint64), float64, bool) (uint64, error)
 }
 
-func (c *nativeAudioController) start(rawURL string, duration float64) error {
+func (c *nativeAudioController) setStreamInfo(mime string, bitrate int, sampleRate string, channels int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.status.Mime = mime
+	c.status.Bitrate = bitrate
+	c.status.SampleRate = sampleRate
+	c.status.Channels = channels
+}
+
+func (c *nativeAudioController) start(rawURL string, duration float64, seek ...float64) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") || !strings.HasPrefix(u.Path, "/api/audio/") || duration < 0 {
 		return errors.New("native audio requires the local audio relay URL")
@@ -51,6 +64,13 @@ func (c *nativeAudioController) start(rawURL string, duration float64) error {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return errors.New("FFmpeg is unavailable; shared WebView playback remains available")
+	}
+	initialSeek := 0.0
+	if len(seek) > 0 && seek[0] > 0 {
+		initialSeek = seek[0]
+		if duration > 0 && initialSeek > duration {
+			initialSeek = duration
+		}
 	}
 	c.op.Lock()
 	defer c.op.Unlock()
@@ -63,10 +83,10 @@ func (c *nativeAudioController) start(rawURL string, duration float64) error {
 	c.controls = make(chan nativeaudio.Control, 8)
 	c.done = make(chan struct{})
 	c.streamURL, c.ffmpeg = rawURL, ffmpeg
-	c.status = nativeAudioStatus{State: "starting", OutputMode: "exclusive", Fallback: "shared-webview-available", Input: "relay; decoded by FFmpeg", Output: "PCM16 stereo 48000 Hz", Resampled: true, Duration: duration, Volume: 1, VolumeMode: "software PCM gain", SeekMode: "decode from relay start; discard to target"}
+	c.status = nativeAudioStatus{State: "starting", OutputMode: "exclusive", Fallback: "shared-webview-available", Input: "relay; decoded by FFmpeg", Output: "PCM16 stereo 48000 Hz", Resampled: true, Position: initialSeek, Duration: duration, Volume: 1, VolumeMode: "software PCM gain", SeekMode: "decode from relay start; discard to target"}
 	controls, done := c.controls, c.done
 	c.mu.Unlock()
-	go c.run(ctx, generation, ffmpeg, rawURL, 0, 1, false, controls, done)
+	go c.run(ctx, generation, ffmpeg, rawURL, initialSeek, 1, false, controls, done)
 	return nil
 }
 
@@ -222,6 +242,7 @@ func (c *nativeAudioController) seek(position float64) error {
 		return errors.New("seek position is outside the active track")
 	}
 	rawURL, ffmpeg, duration, volume, wasPaused := c.streamURL, c.ffmpeg, c.status.Duration, c.status.Volume, c.status.State == "paused"
+	mime, bitrate, sampleRate, channels := c.status.Mime, c.status.Bitrate, c.status.SampleRate, c.status.Channels
 	c.mu.Unlock()
 	if ffmpeg == "" {
 		return errors.New("FFmpeg is unavailable")
@@ -234,6 +255,7 @@ func (c *nativeAudioController) seek(position float64) error {
 	c.cancel, c.controls, c.done = cancel, make(chan nativeaudio.Control, 8), make(chan struct{})
 	c.status.State, c.status.Position = "starting", position
 	c.status.Duration, c.status.Volume = duration, volume
+	c.status.Mime, c.status.Bitrate, c.status.SampleRate, c.status.Channels = mime, bitrate, sampleRate, channels
 	controls, done := c.controls, c.done
 	c.mu.Unlock()
 	go c.run(ctx, generation, ffmpeg, rawURL, position, volume, wasPaused, controls, done)

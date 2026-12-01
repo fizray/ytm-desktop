@@ -152,7 +152,7 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 		f := b.featureSnapshot()
 		var romanKey string
 		romanConfigured := f.LyricsRomanizationURL != "" && b.Store.LoadSecret("lyrics-romanize", &romanKey) == nil
-		jsonOut(w, map[string]any{"providers": f.LyricsProviders, "disabled": f.LyricsDisabled, "preferWords": f.LyricsPreferWords, "offsetSeconds": f.LyricsOffsetSeconds, "translation": map[string]any{"configured": f.LyricsTranslationURL != "" && f.LyricsTranslationTarget != "", "baseUrl": f.LyricsTranslationURL, "target": f.LyricsTranslationTarget}, "romanization": map[string]any{"configured": romanConfigured, "baseUrl": f.LyricsRomanizationURL, "language": f.LyricsRomanizationLanguage}})
+		jsonOut(w, map[string]any{"providers": f.LyricsProviders, "disabled": f.LyricsDisabled, "preferWords": f.LyricsPreferWords, "offsetSeconds": f.LyricsOffsetSeconds, "blurInactive": f.LyricsBlurInactive, "translation": map[string]any{"configured": f.LyricsTranslationURL != "" && f.LyricsTranslationTarget != "", "baseUrl": f.LyricsTranslationURL, "target": f.LyricsTranslationTarget}, "romanization": map[string]any{"configured": romanConfigured, "baseUrl": f.LyricsRomanizationURL, "language": f.LyricsRomanizationLanguage}})
 	})
 	mux.HandleFunc("DELETE /api/lyrics/translation", func(w http.ResponseWriter, r *http.Request) {
 		if e := b.Translator.SetKey(""); e != nil {
@@ -180,6 +180,7 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			Disabled      map[string]bool `json:"disabled"`
 			PreferWords   bool            `json:"preferWords"`
 			OffsetSeconds int             `json:"offsetSeconds"`
+			BlurInactive  *bool           `json:"blurInactive"`
 		}
 		if decode(r, &v) != nil {
 			failure(w, 400, errors.New("lyrics preferences invalid"))
@@ -191,6 +192,9 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 		next.LyricsDisabled = v.Disabled
 		next.LyricsPreferWords = v.PreferWords
 		next.LyricsOffsetSeconds = v.OffsetSeconds
+		if v.BlurInactive != nil {
+			next.LyricsBlurInactive = *v.BlurInactive
+		}
 		err := next.Validate()
 		if err == nil {
 			err = b.Store.Write("features.json", next)
@@ -204,7 +208,7 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			return
 		}
 		b.configureLyrics(next)
-		jsonOut(w, map[string]any{"providers": next.LyricsProviders, "disabled": next.LyricsDisabled, "preferWords": next.LyricsPreferWords, "offsetSeconds": next.LyricsOffsetSeconds})
+		jsonOut(w, map[string]any{"providers": next.LyricsProviders, "disabled": next.LyricsDisabled, "preferWords": next.LyricsPreferWords, "offsetSeconds": next.LyricsOffsetSeconds, "blurInactive": next.LyricsBlurInactive})
 	})
 	mux.HandleFunc("DELETE /api/lyrics/romanization", func(w http.ResponseWriter, r *http.Request) {
 		if e := b.Store.DeleteSecret("lyrics-romanize"); e != nil {
@@ -228,17 +232,19 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("PUT /api/lyrics/translation", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
-			BaseURL string `json:"baseUrl"`
-			Target  string `json:"target"`
-			APIKey  string `json:"apiKey"`
+			BaseURL string  `json:"baseUrl"`
+			Target  string  `json:"target"`
+			APIKey  *string `json:"apiKey"`
 		}
 		if decode(r, &v) != nil || safeTranslationURL(v.BaseURL) != nil || len(v.Target) < 2 || len(v.Target) > 16 {
 			failure(w, 400, errors.New("translation configuration invalid"))
 			return
 		}
-		if err := b.Translator.SetKey(v.APIKey); err != nil {
-			failure(w, 400, err)
-			return
+		if v.APIKey != nil {
+			if err := b.Translator.SetKey(*v.APIKey); err != nil {
+				failure(w, 400, err)
+				return
+			}
 		}
 		b.mu.Lock()
 		next := b.Features
@@ -266,6 +272,13 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			Album    string `json:"album"`
 			Provider string `json:"provider"`
 			Duration int    `json:"duration"`
+			Source   *struct {
+				Plain string `json:"plain"`
+				Lines []struct {
+					Start time.Duration `json:"start"`
+					Text  string        `json:"text"`
+				} `json:"lines"`
+			} `json:"source"`
 		}
 		if decode(r, &v) != nil {
 			failure(w, 400, errors.New("translation request invalid"))
@@ -276,12 +289,38 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			failure(w, 503, errors.New("translation is not configured"))
 			return
 		}
+		target := f.LyricsTranslationTarget
+		if target == "ui" {
+			target = f.Language
+			if target != "id" && target != "en" {
+				failure(w, 400, errors.New("UI translation language is not supported"))
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		doc, _, err := b.Lyrics.Lookup(ctx, lyrics.Track{ID: v.ID, Title: v.Title, Artist: v.Artist, Album: v.Album, Duration: time.Duration(v.Duration) * time.Second}, v.Provider)
-		if err != nil {
-			failure(w, 502, err)
-			return
+		var doc lyrics.Document
+		if v.Source != nil {
+			if len(v.Source.Lines) > 100 || len(v.Source.Plain) > 500000 {
+				failure(w, 413, errors.New("translation source exceeds limits"))
+				return
+			}
+			doc.Provider = "displayed"
+			doc.Plain = v.Source.Plain
+			for _, line := range v.Source.Lines {
+				if line.Start < 0 || len(line.Text) > 5000 {
+					failure(w, 400, errors.New("translation source line invalid"))
+					return
+				}
+				doc.Lines = append(doc.Lines, lyrics.Line{Start: line.Start, Text: line.Text})
+			}
+		} else {
+			var err error
+			doc, _, err = b.Lyrics.Lookup(ctx, lyrics.Track{ID: v.ID, Title: v.Title, Artist: v.Artist, Album: v.Album, Duration: time.Duration(v.Duration) * time.Second}, v.Provider)
+			if err != nil {
+				failure(w, 502, err)
+				return
+			}
 		}
 		texts := []string{}
 		starts := []time.Duration{}
@@ -300,9 +339,15 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			failure(w, 413, errors.New("translation exceeds 100 lyric lines"))
 			return
 		}
+		for _, text := range texts {
+			if len(text) > 5000 {
+				failure(w, 400, errors.New("translation source line exceeds limit"))
+				return
+			}
+		}
 		translated := make([]lyrics.Line, 0, len(texts))
 		for i, line := range texts {
-			out, e := b.Translator.Translate(ctx, f.LyricsTranslationURL, f.LyricsTranslationTarget, line)
+			out, e := b.Translator.Translate(ctx, f.LyricsTranslationURL, target, line)
 			if e != nil {
 				failure(w, 502, e)
 				return
@@ -317,21 +362,27 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			joined.WriteString(l.Text)
 		}
 		doc.Translation = joined.String()
-		jsonOut(w, map[string]any{"document": doc, "translationLines": translated, "target": f.LyricsTranslationTarget})
+		jsonOut(w, map[string]any{"document": doc, "translationLines": translated, "target": target})
 	})
 	mux.HandleFunc("PUT /api/lyrics/romanization", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
-			BaseURL  string `json:"baseUrl"`
-			Language string `json:"language"`
-			APIKey   string `json:"apiKey"`
+			BaseURL  string  `json:"baseUrl"`
+			Language string  `json:"language"`
+			APIKey   *string `json:"apiKey"`
 		}
 		if decode(r, &v) != nil || safeTranslationURL(v.BaseURL) != nil || v.Language == "" || len(v.Language) > 32 {
 			failure(w, 400, errors.New("romanization configuration invalid"))
 			return
 		}
-		if err := b.Store.SaveSecret("lyrics-romanize", v.APIKey); err != nil {
-			failure(w, 500, err)
-			return
+		if v.APIKey != nil {
+			if len(*v.APIKey) > 512 || strings.ContainsAny(*v.APIKey, "\r\n") {
+				failure(w, 400, errors.New("romanization key invalid"))
+				return
+			}
+			if err := b.Store.SaveSecret("lyrics-romanize", *v.APIKey); err != nil {
+				failure(w, 500, err)
+				return
+			}
 		}
 		b.mu.Lock()
 		next := b.Features

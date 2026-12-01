@@ -29,33 +29,34 @@ import (
 )
 
 type Backend struct {
-	Store         *store.Store
-	Music         *music.Client
-	Resolver      *music.Resolver
-	ImageCache    *music.DiskCache
-	Browser       *auth.Browser
-	LastFM        *scrobble.Manager
-	ListenBrainz  *integrations.ListenBrainz
-	Discord       *integrations.Discord
-	History       *music.History
-	LocalHistory  *store.ListeningHistoryStore
-	Features      Features
-	catalogMu     sync.Mutex
-	searchHistory []string
-	Lyrics        *lyrics.Service
-	Translator    *lyrics.Translator
-	Artwork       *artwork.Service
-	AppleMusic    *artwork.AppleMusic
-	Genres        *artwork.MusicBrainz
-	Signature     *artwork.SignatureClient
-	mu            sync.Mutex
-	backupMu      sync.Mutex
-	historyMu     sync.RWMutex
-	play          *playSession
-	authMu        sync.Mutex
-	Quit          func()
-	NativeMedia   *winmedia.Bridge
-	NativeAudio   nativeAudioController
+	Store             *store.Store
+	Music             *music.Client
+	Resolver          *music.Resolver
+	ImageCache        *music.DiskCache
+	Browser           *auth.Browser
+	LastFM            *scrobble.Manager
+	ListenBrainz      *integrations.ListenBrainz
+	Discord           *integrations.Discord
+	History           *music.History
+	LocalHistory      *store.ListeningHistoryStore
+	Features          Features
+	lbEnabledRevision uint64
+	catalogMu         sync.Mutex
+	searchHistory     []string
+	Lyrics            *lyrics.Service
+	Translator        *lyrics.Translator
+	Artwork           *artwork.Service
+	AppleMusic        *artwork.AppleMusic
+	Genres            *artwork.MusicBrainz
+	Signature         *artwork.SignatureClient
+	mu                sync.Mutex
+	backupMu          sync.Mutex
+	historyMu         sync.RWMutex
+	play              *playSession
+	authMu            sync.Mutex
+	Quit              func()
+	NativeMedia       *winmedia.Bridge
+	NativeAudio       nativeAudioController
 }
 
 func musicText(v any) string {
@@ -91,16 +92,18 @@ func musicText(v any) string {
 }
 
 type playSession struct {
-	ID          string
-	Track       model.Item
-	Timestamp   int64
-	Last        time.Time
-	Position    float64
-	Playing     bool
-	Listened    float64
-	Submitted   bool
-	LBSubmitted bool
-	Excluded    bool
+	ID                string
+	Track             model.Item
+	Timestamp         int64
+	Last              time.Time
+	Position          float64
+	Playing           bool
+	Listened          float64
+	Submitted         bool
+	LBSubmitted       bool
+	Excluded          bool
+	LastFMClock       scrobble.ListeningClock
+	ListenBrainzClock scrobble.ListeningClock
 }
 
 func New(dir string) (*Backend, error) {
@@ -170,12 +173,12 @@ func (b *Backend) Run(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				b.LastFM.Flush(context.Background())
-				b.ListenBrainz.Flush(context.Background())
+				b.flushListenBrainz(context.Background())
 				b.Discord.Clear()
 				return
 			case <-ticker.C:
 				b.LastFM.Flush(ctx)
-				b.ListenBrainz.Flush(ctx)
+				b.flushListenBrainz(ctx)
 			}
 		}
 	}()
@@ -287,7 +290,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			return
 		}
 		b.mu.Lock()
-		b.Features = v
+		b.installFeaturesLocked(v)
 		b.mu.Unlock()
 		b.configureLyrics(v)
 		b.configureArtwork(v)
@@ -361,7 +364,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		features := b.Features
 		b.mu.Unlock()
 		b.catalogMu.Lock()
-		searchHistory := append([]string(nil), b.searchHistory...)
+		searchHistory := append([]string{}, b.searchHistory...)
 		b.catalogMu.Unlock()
 		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history), "features": features, "artworkPreferences": artworkPreferencesFrom(features), "searchHistory": searchHistory})
 	})
@@ -469,7 +472,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 500, e)
 			return
 		}
-		b.Features = v.Features
+		b.installFeaturesLocked(v.Features)
 		b.searchHistory = importedSearch
 		jsonOut(w, map[string]bool{"ok": true})
 	})
@@ -589,6 +592,11 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	})
 	mux.HandleFunc("GET /api/browse", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
+		params := r.URL.Query().Get("params")
+		if len(params) > 30000 {
+			failure(w, 400, errors.New("Browse params terlalu panjang"))
+			return
+		}
 		if len(id) > 250 || !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(id) {
 			failure(w, 400, errors.New("Koleksi tidak valid"))
 			return
@@ -598,7 +606,11 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 401, errors.New("Masuk Google untuk membuka koleksi akun"))
 			return
 		}
-		raw, e := b.Music.Request(r.Context(), "browse", map[string]any{"browseId": id})
+		payload := map[string]any{"browseId": id}
+		if params != "" {
+			payload["params"] = params
+		}
+		raw, e := b.Music.Request(r.Context(), "browse", payload)
 		if e != nil {
 			failure(w, 502, e)
 			return
@@ -750,8 +762,9 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	})
 	mux.HandleFunc("POST /api/native-audio/start", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
-			ID      string `json:"id"`
-			Quality string `json:"quality"`
+			ID       string  `json:"id"`
+			Quality  string  `json:"quality"`
+			Position float64 `json:"position"`
 		}
 		if decode(r, &v) != nil || !validVideo(v.ID) {
 			failure(w, 400, errors.New("Lagu tidak valid"))
@@ -761,7 +774,10 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		defer cancel()
 		stream, err := b.Resolver.Resolve(ctx, v.ID, v.Quality)
 		if err == nil {
-			err = b.NativeAudio.start(stream.URL, stream.Duration)
+			err = b.NativeAudio.start(stream.URL, stream.Duration, v.Position)
+			if err == nil {
+				b.NativeAudio.setStreamInfo(stream.Mime, stream.Bitrate, stream.SampleRate, stream.Channels)
+			}
 		}
 		if err != nil {
 			failure(w, 502, err)
@@ -879,6 +895,21 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		jsonOut(w, b.LastFM.Status())
 	})
+	mux.HandleFunc("POST /api/playback/prepare", func(w http.ResponseWriter, r *http.Request) {
+		var item model.Item
+		if decode(r, &item) != nil || !validVideo(item.ID) || item.Kind != "song" {
+			failure(w, 400, errors.New("Lagu tidak valid"))
+			return
+		}
+		item = model.NormalizeItem(item)
+		originalID := item.ID
+		if b.featureSnapshot().MusicOnly && music.IsMusicVideo(item.MusicVideoType) {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			item = resolveAudioCounterpart(ctx, b.Music, item)
+		}
+		jsonOut(w, map[string]any{"item": item, "matched": item.ID != originalID})
+	})
 	mux.HandleFunc("POST /api/playback/start", b.startPlayback)
 	mux.HandleFunc("POST /api/playback/tick", b.tickPlayback)
 	mux.HandleFunc("POST /api/quit", func(w http.ResponseWriter, r *http.Request) {
@@ -944,6 +975,9 @@ func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json
 	}
 	if _, ok := raw["lyricsPreferWords"]; !ok {
 		v.LyricsPreferWords = previous.LyricsPreferWords
+	}
+	if _, ok := raw["lyricsBlurInactive"]; !ok {
+		v.LyricsBlurInactive = previous.LyricsBlurInactive
 	}
 	if _, ok := raw["lyricsOffsetSeconds"]; !ok {
 		v.LyricsOffsetSeconds = previous.LyricsOffsetSeconds
@@ -1042,12 +1076,6 @@ func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t = model.NormalizeItem(t)
-	features := b.featureSnapshot()
-	if features.MusicOnly && music.IsMusicVideo(t.MusicVideoType) {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		t = resolveAudioCounterpart(ctx, b.Music, t)
-		cancel()
-	}
 	var raw [16]byte
 	if _, e := rand.Read(raw[:]); e != nil {
 		failure(w, 500, e)
@@ -1058,6 +1086,8 @@ func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	previous := b.play
 	b.play = &playSession{ID: id, Track: t, Timestamp: time.Now().Unix(), Last: time.Now(), Playing: true, Excluded: !status.Connected || status.Paused}
+	b.play.LastFMClock = scrobble.NewListeningClock(b.LastFM.ListeningState())
+	b.play.ListenBrainzClock = scrobble.NewListeningClock(b.listenBrainzStateLocked())
 	b.mu.Unlock()
 	if previous != nil {
 		b.History.End(previous.ID)
@@ -1066,7 +1096,7 @@ func (b *Backend) startPlayback(w http.ResponseWriter, r *http.Request) {
 	go b.LastFM.NowPlaying(context.Background(), primaryArtist(t, b.featureSnapshot().ScrobblePrimaryArtist))
 	f := b.featureSnapshot()
 	if f.ListenBrainzEnabled {
-		go b.ListenBrainz.SubmitPlayingNow(context.Background(), primaryArtist(t, f.ScrobblePrimaryArtist))
+		go b.listenBrainzPlayingNow(context.Background(), t)
 	}
 	b.updateDiscord(context.Background(), f, &playSession{Track: t, Position: 0, Playing: true})
 	jsonOut(w, map[string]string{"id": id})
@@ -1097,6 +1127,7 @@ func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
+	f := b.Features
 	p := b.play
 	if p == nil || p.ID != v.ID {
 		b.mu.Unlock()
@@ -1106,39 +1137,49 @@ func (b *Backend) tickPlayback(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	delta := ListenedDelta(now.Sub(p.Last).Seconds(), v.Position-p.Position, p.Playing)
 	p.Listened += delta
+	lastFMState := b.LastFM.ListeningState()
+	lbState := b.listenBrainzStateLocked()
+	p.LastFMClock.Add(delta, lastFMState)
+	p.ListenBrainzClock.Add(delta, lbState)
 	p.Last = now
 	prevPlaying := p.Playing
 	p.Position = v.Position
 	p.Playing = v.Playing
-	f := b.featureSnapshot()
 	eligibility := scrobble.Policy{MinTrackSeconds: f.ScrobbleMinTrackSeconds, MinListenedSeconds: float64(f.ScrobbleMinListenedSeconds), MinPercent: float64(f.ScrobbleMinPercent)}
-	if !p.Submitted && !p.Excluded && scrobble.EligibleWithPolicy(p.Track.Duration, p.Listened, eligibility) {
-		if e := b.LastFM.Enqueue(p.ID, primaryArtist(p.Track, f.ScrobblePrimaryArtist), p.Timestamp); e != nil {
+	if !p.Submitted && !p.Excluded && lastFMState.Active && scrobble.EligibleWithPolicy(p.Track.Duration, p.LastFMClock.Seconds, eligibility) {
+		accepted, e := b.LastFM.EnqueueForState(p.ID, primaryArtist(p.Track, f.ScrobblePrimaryArtist), p.Timestamp, &lastFMState)
+		if e != nil {
 			b.mu.Unlock()
 			failure(w, 500, e)
 			return
 		}
-		p.Submitted = true
-		go b.LastFM.Flush(context.Background())
+		p.Submitted = accepted
+		if accepted {
+			go b.LastFM.Flush(context.Background())
+		}
 	}
-	if f.ListenBrainzEnabled && !p.LBSubmitted && scrobble.EligibleWithPolicy(p.Track.Duration, p.Listened, eligibility) {
-		if e := b.ListenBrainz.QueueListen(p.ID, primaryArtist(p.Track, f.ScrobblePrimaryArtist), p.Timestamp); e != nil {
+	if lbState.Active && !p.LBSubmitted && scrobble.EligibleWithPolicy(p.Track.Duration, p.ListenBrainzClock.Seconds, eligibility) {
+		accepted, e := b.ListenBrainz.QueueListenForState(p.ID, primaryArtist(p.Track, f.ScrobblePrimaryArtist), p.Timestamp, &lbState)
+		if e != nil {
 			b.mu.Unlock()
 			failure(w, 500, e)
 			return
 		}
-		p.LBSubmitted = true
-		go b.ListenBrainz.Flush(context.Background())
+		p.LBSubmitted = accepted
+		if accepted {
+			go b.flushListenBrainz(context.Background())
+		}
 	}
 	if prevPlaying != v.Playing {
 		cp := *p
 		go b.updateDiscord(context.Background(), f, &cp)
 	}
+	session := *p
 	b.mu.Unlock()
 	b.History.Tick(v.ID, v.Position, delta, v.Playing)
 	if delta > 0 {
 		b.historyMu.RLock()
-		if e := b.LocalHistory.Record(store.ListeningEvent{SessionID: p.ID, TrackID: p.Track.ID, Title: p.Track.Title, Artist: p.Track.Artist, Album: p.Track.Album, StartedAt: time.Unix(p.Timestamp, 0).UTC(), DurationSeconds: int64(p.Listened)}); e != nil {
+		if e := b.LocalHistory.Record(store.ListeningEvent{SessionID: session.ID, TrackID: session.Track.ID, Title: session.Track.Title, Artist: session.Track.Artist, Album: session.Track.Album, StartedAt: time.Unix(session.Timestamp, 0).UTC(), DurationSeconds: int64(session.Listened)}); e != nil {
 			b.historyMu.RUnlock()
 			failure(w, 500, e)
 			return

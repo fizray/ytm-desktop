@@ -20,3 +20,23 @@ The UI has an `id`/`en` dictionary for navigation, settings, account, playback, 
 
 The frontend dependency `wanakana` 5.3.1 is MIT licensed. Its distributable license copy is `licenses/WANAKANA-MIT.txt` and is listed in `THIRD_PARTY_NOTICES.md`.
 
+
+## Lyrics request isolation — 2026-11-11
+
+Terjemahan yang tertunda kini dibatalkan saat track/provider berubah atau panel dilepas. Respons dan error dari request yang dibatalkan tidak mengubah tampilan. Penyelesaian request lama tidak mematikan indikator request baru. Regresi frontend/e2e/lyrics-races.spec.ts gagal sebelum fix (terjemahan lama muncul pada provider baru) dan lulus sesudah fix.
+
+Slider crossfade memakai thumbLabel sehingga punya nama aksesibel. Tes bahasa kini memeriksa kontrol crossfade aktif, termasuk setelah reload. Browser lyrics-races/language/extended-features (filter translation|English|lyric): 3/3 lulus. Frontend unit 21/21, production build, go test ./..., go vet ./... dan EXE build lulus.
+
+Build terbaru build/bin/ytmusic-desktop-lyrics.exe SHA256 5ECE77C74E8286A719C06D08FD562DC1F783AEADCF22210455E0832A69DE4D51 memuat perbaikan crossfade sebelumnya. Native smoke 4/4, nol page errors: artifacts/roadmap-native-2026-11-11T112452-870Z-15624.json. Smoke bukan verifikasi layanan terjemahan nyata atau output fisik. Profil utama tidak disentuh.
+
+Audit lanjutan masih diperlukan: plain-lyrics translation/toggle original, target bahasa mengikuti UI, koneksi romanization eksternal ke UI, serta penerimaan akun/provider dan output fisik. Tidak menaikkan seluruh LYR/ART menjadi DONE.
+
+## Plain translation and visibility — 2026-11-11
+
+Lirik tanpa timing kini menampilkan semua baris translationLines yang dikembalikan layanan. Switch Tampilkan terjemahan/Show translation berlaku pada lirik plain dan synced. Switch mempertahankan lirik asli dan hasil terjemahan di memori; menyembunyikan/menampilkan hasil tidak memanggil layanan lagi. Terjemahan baru otomatis ditampilkan. Timestamp sumber tidak diubah.
+
+Regresi plain translation gagal sebelum fix dan lulus sesudahnya; memastikan dua baris terjemahan tampil, switch hide/show bekerja, satu request translation dan satu playback start. Browser gabungan lyrics-races/language/extended-features (filter lyric|translation|English): 4/4 lulus. Unit frontend 21/21 dan production build lulus. Backend Go tidak diubah pada increment ini.
+
+EXE terbaru build/bin/ytmusic-desktop-lyrics.exe SHA256 2B92C357775363188D697DEC6E537D30A6D22E2F2DB34EC35CEE874F3360F003. Windows build dan native smoke 4/4 lulus, nol page errors: artifacts/roadmap-native-2026-11-11T112645-280Z-25396.json. Native smoke tidak menguji terjemahan layanan nyata. Profil utama tidak disentuh.
+
+Berikutnya: target terjemahan mengikuti bahasa UI (ART-16), integrasi romanization eksternal ke panel, race impor/konfigurasi, dan penerimaan akun/provider/output fisik. LYR-08 tetap CHECK sampai penerimaan layanan nyata dan cakupan target bahasa lengkap; goal tetap aktif.

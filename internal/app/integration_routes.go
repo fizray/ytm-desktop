@@ -4,20 +4,45 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"ytmusic-desktop/internal/integrations"
 	"ytmusic-desktop/internal/model"
+	"ytmusic-desktop/internal/scrobble"
 )
 
 func (b *Backend) featureSnapshot() Features { b.mu.Lock(); defer b.mu.Unlock(); return b.Features }
+func (b *Backend) installFeaturesLocked(next Features) {
+	if b.Features.ListenBrainzEnabled != next.ListenBrainzEnabled {
+		b.lbEnabledRevision++
+	}
+	b.Features = next
+}
+func (b *Backend) listenBrainzStateLocked() scrobble.ListeningState {
+	state := b.ListenBrainz.ListeningState()
+	state.Active = state.Active && b.Features.ListenBrainzEnabled
+	state.EnabledRevision = b.lbEnabledRevision
+	return state
+}
+func (b *Backend) flushListenBrainz(ctx context.Context) {
+	if b.featureSnapshot().ListenBrainzEnabled {
+		b.ListenBrainz.Flush(ctx)
+	}
+}
+func (b *Backend) listenBrainzPlayingNow(ctx context.Context, track model.Item) {
+	f := b.featureSnapshot()
+	if f.ListenBrainzEnabled {
+		b.ListenBrainz.SubmitPlayingNow(ctx, primaryArtist(track, f.ScrobblePrimaryArtist))
+	}
+}
+
+var featuredArtistMarker = regexp.MustCompile(`(?i)[\s\p{Zs}]+(?:\([\s\p{Zs}]*)?(?:feat\.?|featuring|ft\.?)[\s\p{Zs}]+`)
+
 func primaryArtist(t model.Item, primary bool) model.Item {
 	if primary {
-		for _, marker := range []string{" feat. ", " feat ", " featuring ", " ft. ", " ft "} {
-			if i := strings.Index(strings.ToLower(t.Artist), marker); i > 0 {
-				t.Artist = strings.TrimSpace(t.Artist[:i])
-				break
-			}
+		if span := featuredArtistMarker.FindStringIndex(t.Artist); span != nil && span[0] > 0 {
+			t.Artist = strings.TrimSpace(t.Artist[:span[0]])
 		}
 	}
 	return t
@@ -49,7 +74,7 @@ func (b *Backend) persistFeaturesLocked(next Features) error {
 	if err := b.Store.Write("features.json", next); err != nil {
 		return err
 	}
-	b.Features = next
+	b.installFeaturesLocked(next)
 	return nil
 }
 func (b *Backend) registerIntegrationRoutes(mux *http.ServeMux) {

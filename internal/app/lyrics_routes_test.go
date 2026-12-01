@@ -3,11 +3,203 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"ytmusic-desktop/internal/lyrics"
 )
 
+func TestTranslationFollowsUILanguageAndPreservesKey(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Lyrics = lyrics.New([]lyrics.Provider{lyrics.PlainProvider{Fetch: func(context.Context, lyrics.Track) (string, error) { return "hello", nil }}}, lyrics.Config{Priority: []string{"youtube-music"}})
+	var receivedTarget string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		receivedTarget = payload["target"]
+		if payload["api_key"] != "fixture-key" {
+			t.Errorf("key lost during target update")
+		}
+		_, _ = w.Write([]byte(`{"translatedText":"translated"}`))
+	}))
+	defer server.Close()
+	if err := b.Translator.SetKey("fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+	h := b.Handler(nil)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, tc := range []struct{ mode, language, want string }{{"ui", "id", "id"}, {"ui", "en", "en"}, {"fr", "en", "fr"}} {
+		b.mu.Lock()
+		b.Features.Language = tc.language
+		b.mu.Unlock()
+		config, _ := json.Marshal(map[string]string{"baseUrl": server.URL, "target": tc.mode})
+		if w := request("PUT", "/api/lyrics/translation", string(config)); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		w := request("POST", "/api/lyrics/translate", `{"id":"abcdefghijk","title":"Fixture","artist":"Fixture","provider":"youtube-music"}`)
+		if w.Code != 200 || receivedTarget != tc.want || !strings.Contains(w.Body.String(), `"target":"`+tc.want+`"`) {
+			t.Fatalf("mode=%s language=%s target=%s response=%d %s", tc.mode, tc.language, receivedTarget, w.Code, w.Body.String())
+		}
+	}
+}
+
 type fakeLyricsYTM struct{ calls []string }
+
+func TestLyricsBlurPreferencePersistsAndOlderClientsPreserveIt(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := b.Handler(nil)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := request("GET", "/api/lyrics/preferences", ""); !strings.Contains(w.Body.String(), `"blurInactive":true`) {
+		t.Fatal(w.Body.String())
+	}
+	if w := request("PUT", "/api/lyrics/preferences", `{"providers":["lrclib"],"disabled":{},"preferWords":true,"offsetSeconds":0,"blurInactive":false}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := request("PUT", "/api/lyrics/preferences", `{"providers":["lrclib"],"disabled":{},"preferWords":false,"offsetSeconds":0}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if b.featureSnapshot().LyricsBlurInactive {
+		t.Fatal("older lyric client reset blur preference")
+	}
+	previous := b.featureSnapshot()
+	next := DefaultFeatures()
+	preserveOmittedFeatures(&next, previous, map[string]json.RawMessage{})
+	if next.LyricsBlurInactive {
+		t.Fatal("older global preferences client reset blur")
+	}
+	reopened, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.featureSnapshot().LyricsBlurInactive {
+		t.Fatal("blur preference did not persist")
+	}
+}
+
+func TestTranslationUsesDisplayedSourceAndRejectsInvalidSource(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Lyrics = lyrics.New([]lyrics.Provider{lyrics.PlainProvider{Fetch: func(context.Context, lyrics.Track) (string, error) {
+		t.Error("displayed source must bypass provider lookup")
+		return "wrong provider lyrics", nil
+	}}}, lyrics.Config{Priority: []string{"youtube-music"}})
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["q"] != "Imported text" {
+			t.Errorf("translated wrong source: %q", payload["q"])
+		}
+		calls++
+		_, _ = w.Write([]byte(`{"translatedText":"Teks impor"}`))
+	}))
+	defer server.Close()
+	b.Features.LyricsTranslationURL = server.URL
+	b.Features.LyricsTranslationTarget = "id"
+	h := b.Handler(nil)
+	request := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/api/lyrics/translate", strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, source := range []string{`{"plain":"Imported text","lines":[]}`, `{"plain":"","lines":[{"start":5000000000,"text":"Imported text"}]}`} {
+		w := request(`{"id":"abcdefghijk","source":` + source + `}`)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "Teks impor") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if strings.Contains(source, `5000000000`) && !strings.Contains(w.Body.String(), `"start":5000000000`) {
+			t.Fatal("timestamp lost")
+		}
+	}
+	before := calls
+	for _, source := range []string{`{"lines":[{"start":-1,"text":"Imported text"}]}`, `{"lines":[{"start":0,"text":"` + strings.Repeat("x", 5001) + `"}]}`} {
+		if w := request(`{"source":` + source + `}`); w.Code != 400 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if calls != before {
+		t.Fatal("invalid document sent to translation service")
+	}
+}
+
+func TestRomanizationContractPreservesKeyAndDisconnects(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]string
+		if r.URL.Path != "/romanize" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload["text"] != "안녕하세요" || payload["language"] != "ko" || payload["apiKey"] != "fixture-key" {
+			t.Errorf("bad romanization payload")
+		}
+		_, _ = w.Write([]byte(`{"romanizedText":"annyeonghaseyo"}`))
+	}))
+	defer server.Close()
+	h := b.Handler(nil)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, key := range []bool{true, false} {
+		config := map[string]string{"baseUrl": server.URL, "language": "ko"}
+		if key {
+			config["apiKey"] = "fixture-key"
+		}
+		body, _ := json.Marshal(config)
+		if w := request("PUT", "/api/lyrics/romanization", string(body)); w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if w := request("POST", "/api/lyrics/romanize", `{"text":"안녕하세요"}`); w.Code != 200 || !strings.Contains(w.Body.String(), "annyeonghaseyo") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := request("GET", "/api/lyrics/preferences", ""); strings.Contains(w.Body.String(), "fixture-key") {
+		t.Fatal("preferences exposed secret")
+	}
+	if w := request("DELETE", "/api/lyrics/romanization", ""); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := request("POST", "/api/lyrics/romanize", `{"text":"안녕하세요"}`); !strings.Contains(w.Body.String(), `"status":"unavailable"`) {
+		t.Fatal(w.Body.String())
+	}
+}
 
 func (f *fakeLyricsYTM) Request(_ context.Context, endpoint string, payload map[string]any) (map[string]any, error) {
 	f.calls = append(f.calls, endpoint)

@@ -26,9 +26,9 @@ type Item struct {
 	Album               string `json:"album,omitempty"`
 	ReleaseDate         string `json:"releaseDate,omitempty"`
 	Year                int    `json:"year,omitempty"`
-	ViewCount           int64  `json:"viewCount,omitempty"`
-	LikeCount           int64  `json:"likeCount,omitempty"`
-	CommentCount        int64  `json:"commentCount,omitempty"`
+	ViewCount           *int64 `json:"viewCount,omitempty"`
+	LikeCount           *int64 `json:"likeCount,omitempty"`
+	CommentCount        *int64 `json:"commentCount,omitempty"`
 	MusicVideoType      string `json:"musicVideoType,omitempty"`
 	AudioCounterpartID  string `json:"audioCounterpartId,omitempty"`
 	PinnedToListenAgain *bool  `json:"pinnedToListenAgain,omitempty"`
@@ -40,14 +40,17 @@ type Item struct {
 	PlaylistID          string `json:"playlistId,omitempty"`
 	SetVideoID          string `json:"setVideoId,omitempty"`
 	Liked               bool   `json:"liked,omitempty"`
+	LibrarySaved        *bool  `json:"librarySaved,omitempty"`
 	Recommended         bool   `json:"recommended,omitempty"`
 	ShuffleOrder        *int   `json:"shuffleOrder,omitempty"`
 	QueueSource         string `json:"queueSource,omitempty"`
 }
 
 type Shelf struct {
-	Title string `json:"title"`
-	Items []Item `json:"items"`
+	Title    string `json:"title"`
+	Items    []Item `json:"items"`
+	BrowseID string `json:"browseId,omitempty"`
+	Params   string `json:"params,omitempty"`
 }
 
 type Page struct {
