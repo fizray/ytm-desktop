@@ -21,16 +21,35 @@ export type Item = {
   viewCount?: number;
   likeCount?: number;
   commentCount?: number;
+  editable?: boolean;
+  canReorder?: boolean;
+  canDelete?: boolean;
 };
-export type Shelf = { title: string; items: Item[]; browseId?:string; params?:string };
+
+export type Shelf = {
+  title: string;
+  items: Item[];
+  browseId?: string;
+  params?: string;
+};
+
 export type Page = {
   title: string;
   shelves: Shelf[];
   items: Item[];
   personal: boolean;
   continuation?: string;
+  editable?: boolean;
+  canReorder?: boolean;
+  canDelete?: boolean;
 };
-export type ListenAgainPinsPage = { known: boolean; items: Item[]; continuation?: string };
+
+export type ListenAgainPinsPage = {
+  known: boolean;
+  items: Item[];
+  continuation?: string;
+};
+
 export type PlayerState = {
   version: number;
   queue: Item[];
@@ -43,6 +62,7 @@ export type PlayerState = {
   shuffle?: boolean;
   repeat?: "off" | "all" | "one";
 };
+
 export type Status = {
   nativeMedia?: { ready: boolean; error?: string };
   google: { connected: boolean; name: string; expired?: boolean };
@@ -56,13 +76,26 @@ export type Status = {
     error?: string;
   };
   integrations?: {
-    listenbrainz: { configured: boolean; paused: boolean; pending: number; held?:number; error?: string };
+    listenbrainz: {
+      configured: boolean;
+      paused: boolean;
+      pending: number;
+      held?: number;
+      error?: string;
+    };
     discord: { configured: boolean; connected: boolean; error?: string };
-    preferences?: { listenBrainzEnabled: boolean; discordEnabled: boolean; discordClientId: string; discordActivity: "track" | "artist" | "app"; discordShowButtons: boolean };
+    preferences?: {
+      listenBrainzEnabled: boolean;
+      discordEnabled: boolean;
+      discordClientId: string;
+      discordActivity: "track" | "artist" | "app";
+      discordShowButtons: boolean;
+    };
   };
   history: { status: string; message: string };
   version: string;
 };
+
 export type StreamInfo = {
   url: string;
   mime: string;
@@ -71,6 +104,7 @@ export type StreamInfo = {
   channels: number;
   duration: number;
 };
+
 export type NativeAudioStatus = {
   state: "starting" | "playing" | "paused" | "stopped" | "ended" | "error";
   outputMode: "exclusive";
@@ -89,9 +123,116 @@ export type NativeAudioStatus = {
   channels?: number;
   error?: string;
 };
-export type Features = { version:number; hiddenShelves:string[]; hideVideos:boolean; musicOnly:boolean; theme:"system"|"light"|"dark"; font:"system"|"sans"|"serif"; reduceMotion:boolean; playerMode:"full"|"compact"; language:string; crossfadeSeconds:number;audioCacheBytes:number;imageCacheBytes:number;scrobbleMinTrackSeconds:number;scrobbleMinListenedSeconds:number;scrobbleMinPercent:number;scrobblePrimaryArtist:boolean;listenBrainzEnabled:boolean;discordEnabled:boolean;discordClientId:string;discordActivity:"track"|"artist"|"app";discordShowButtons:boolean;lyricsProviders:string[];lyricsDisabled:Record<string,boolean>;lyricsPreferWords:boolean;lyricsOffsetSeconds:number;lyricsTranslationUrl:string;lyricsTranslationTarget:string;lyricsRomanizationUrl:string;lyricsRomanizationLanguage:string;artworkProviders:string[];artworkDisabled:Record<string,boolean>;artworkDisableOnMetered:boolean;artworkMetered:boolean;appleMusicStorefront:string;signatureBaseUrl:string;genreEnabled:boolean };
-export type ListeningEvent={sessionId:string;trackId:string;title:string;artist:string;album?:string;startedAt:string;durationSeconds:number};
-export const defaultFeatures: Features = {version:1,hiddenShelves:[],hideVideos:false,musicOnly:false,theme:"system",font:"system",reduceMotion:false,playerMode:"full",language:"id",crossfadeSeconds:0,audioCacheBytes:512*1024*1024,imageCacheBytes:128*1024*1024,scrobbleMinTrackSeconds:30,scrobbleMinListenedSeconds:0,scrobbleMinPercent:0,scrobblePrimaryArtist:false,listenBrainzEnabled:false,discordEnabled:false,discordClientId:"",discordActivity:"track",discordShowButtons:false,lyricsProviders:["lrclib","youtube-music"],lyricsDisabled:{},lyricsPreferWords:true,lyricsOffsetSeconds:0,lyricsTranslationUrl:"",lyricsTranslationTarget:"id",lyricsRomanizationUrl:"",lyricsRomanizationLanguage:"",artworkProviders:["apple-music","itunes","spotify","tidal","community"],artworkDisabled:{},artworkDisableOnMetered:false,artworkMetered:false,appleMusicStorefront:"us",signatureBaseUrl:"",genreEnabled:false};
+
+export type ThemeMode = "system" | "dark" | "oled" | "light";
+export type MeteredMode = "auto" | "metered" | "unmetered";
+
+export type ArtworkResult = {
+  albumArtworkUrl?: string;
+  artistArtworkUrl?: string;
+  artistLogoUrl?: string;
+  motionUrl?: string;
+  motionStatus?: string;
+  releaseDate?: string;
+  year?: number;
+  genres?: string[];
+  colors?: unknown;
+  signatureUrl?: string;
+  artistUrl?: string;
+};
+
+export type Features = {
+  version: number;
+  hiddenShelves: string[];
+  hideVideos: boolean;
+  musicOnly: boolean;
+  theme: ThemeMode;
+  coverTint?: boolean;
+  font: "system" | "sans" | "serif";
+  reduceMotion: boolean;
+  playerMode: "full" | "compact";
+  language: string;
+  crossfadeSeconds: number;
+  audioCacheBytes: number;
+  imageCacheBytes: number;
+  scrobbleMinTrackSeconds: number;
+  scrobbleMinListenedSeconds: number;
+  scrobbleMinPercent: number;
+  scrobblePrimaryArtist: boolean;
+  listenBrainzEnabled: boolean;
+  discordEnabled: boolean;
+  discordClientId: string;
+  discordActivity: "track" | "artist" | "app";
+  discordShowButtons: boolean;
+  lyricsProviders: string[];
+  lyricsDisabled: Record<string, boolean>;
+  lyricsPreferWords: boolean;
+  lyricsOffsetSeconds: number;
+  lyricsTranslationUrl: string;
+  lyricsTranslationTarget: string;
+  lyricsRomanizationUrl: string;
+  lyricsRomanizationLanguage: string;
+  artworkProviders: string[];
+  artworkDisabled: Record<string, boolean>;
+  artworkDisableOnMetered: boolean;
+  artworkMetered: boolean;
+  artworkMeteredMode?: MeteredMode;
+  appleMusicStorefront: string;
+  signatureBaseUrl: string;
+  genreEnabled: boolean;
+};
+
+export type ListeningEvent = {
+  sessionId: string;
+  trackId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  startedAt: string;
+  durationSeconds: number;
+};
+
+export const defaultFeatures: Features = {
+  version: 1,
+  hiddenShelves: [],
+  hideVideos: false,
+  musicOnly: false,
+  theme: "system",
+  coverTint: true,
+  font: "system",
+  reduceMotion: false,
+  playerMode: "full",
+  language: "id",
+  crossfadeSeconds: 0,
+  audioCacheBytes: 512 * 1024 * 1024,
+  imageCacheBytes: 128 * 1024 * 1024,
+  scrobbleMinTrackSeconds: 30,
+  scrobbleMinListenedSeconds: 0,
+  scrobbleMinPercent: 0,
+  scrobblePrimaryArtist: false,
+  listenBrainzEnabled: false,
+  discordEnabled: false,
+  discordClientId: "",
+  discordActivity: "track",
+  discordShowButtons: false,
+  lyricsProviders: ["lrclib", "youtube-music"],
+  lyricsDisabled: {},
+  lyricsPreferWords: true,
+  lyricsOffsetSeconds: 0,
+  lyricsTranslationUrl: "",
+  lyricsTranslationTarget: "id",
+  lyricsRomanizationUrl: "",
+  lyricsRomanizationLanguage: "",
+  artworkProviders: ["tidal", "apple", "community", "spotify"],
+  artworkDisabled: { spotify: true },
+  artworkDisableOnMetered: false,
+  artworkMetered: false,
+  artworkMeteredMode: "auto",
+  appleMusicStorefront: "us",
+  signatureBaseUrl: "",
+  genreEnabled: false,
+};
+
 export const defaults: PlayerState = {
   version: 1,
   queue: [],

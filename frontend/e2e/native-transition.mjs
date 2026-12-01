@@ -96,7 +96,7 @@ try {
   console.log(JSON.stringify(result));
 } catch(error) {
   if(page) {
-    const state=await page.evaluate(()=>({events:window.__transition,audio:[...document.querySelectorAll('audio')].map(a=>({active:a.dataset.active,paused:a.paused,time:a.currentTime,ready:a.readyState,error:a.error?.code})),messages:[...document.querySelectorAll('[role="alert"],.mantine-Notification-description')].map(e=>e.textContent),title:document.querySelector('.player-track strong')?.textContent,playbackState:navigator.mediaSession?.playbackState}));
+    const state=await page.evaluate(()=>({events:window.__transition,audio:[...document.querySelectorAll('audio')].map(a=>({active:a.dataset.active,paused:a.paused,time:a.currentTime,ready:a.readyState,error:a.error?.code})),messages:[...document.querySelectorAll('[role="alert"],.ui-toast-msg')].map(e=>e.textContent),title:document.querySelector('.player-track strong')?.textContent,playbackState:navigator.mediaSession?.playbackState}));
     await writeFile(resolve(root,'artifacts/media-controls-failure.json'),JSON.stringify({windowsActions,state,error:error.message},null,2));
   }
   throw error;

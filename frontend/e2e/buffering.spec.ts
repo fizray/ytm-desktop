@@ -183,7 +183,7 @@ test("one scrub commits one seek instead of seeking on every drag movement", asy
       )
       .toBeGreaterThan(0.1);
     const box = await page
-      .locator(".seek-row .mantine-Slider-root")
+      .locator(".seek-row .ui-slider")
       .boundingBox();
     if (!box) throw new Error("Seek slider missing");
     await page.evaluate(() => {
@@ -363,7 +363,7 @@ test('scrubbing while metadata is pending waits and resumes at the requested pos
  try{
   await page.goto('/');await page.getByRole('button',{name:'Putar',exact:true}).click();
   await expect(page.locator('audio[data-active="true"]')).toHaveAttribute('src',new RegExp(A.id));
-  const box=await page.locator('.seek-row .mantine-Slider-root').boundingBox();if(!box)throw new Error('Seek slider missing');
+  const box=await page.locator('.seek-row .ui-slider').boundingBox();if(!box)throw new Error('Seek slider missing');
   await page.mouse.click(box.x+box.width*.6,box.y+box.height/2);
   await expect(page.locator('.buffer-status')).toContainText('Buffering');
   await page.waitForTimeout(1400);

@@ -80,7 +80,7 @@ test("exclusive playback keeps one output and drives native controls and reporti
   await page.getByRole("button", { name: "Informasi audio" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await expect(page.getByRole("dialog").getByText("Informasi audio")).toBeVisible();
-  await expect(page.getByRole("dialog").getByText("Aktif (WASAPI Exclusive)")).toBeVisible();
+  await expect(page.getByRole("dialog").getByText("Active (WASAPI Exclusive)")).toBeVisible();
   await expect(page.getByRole("dialog").getByText("PCM16 stereo 48000 Hz")).toBeVisible();
   await expect(page.getByRole("dialog").getByText(/FFmpeg resample/)).toBeVisible();
   await page.keyboard.press("Escape");
