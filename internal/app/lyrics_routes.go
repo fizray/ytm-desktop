@@ -145,7 +145,10 @@ func safeTranslationURL(raw string) error {
 	return errors.New("translation URL must use HTTPS or localhost HTTP")
 }
 func (b *Backend) configureLyrics(f Features) {
-	b.Lyrics.Configure(lyrics.Config{Priority: append([]string(nil), f.LyricsProviders...), Disabled: f.LyricsDisabled, PreferWords: f.LyricsPreferWords, Offset: time.Duration(f.LyricsOffsetSeconds) * time.Second})
+	// Keep backend lyric timestamps raw (Offset: 0); LyricsOffsetSeconds is persisted as a
+	// preference and applied once in the frontend across synced focus, word highlight, seek,
+	// imported lyrics, and romanization.
+	b.Lyrics.Configure(lyrics.Config{Priority: append([]string(nil), f.LyricsProviders...), Disabled: f.LyricsDisabled, PreferWords: f.LyricsPreferWords, Offset: 0})
 }
 func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/lyrics/preferences", func(w http.ResponseWriter, r *http.Request) {
