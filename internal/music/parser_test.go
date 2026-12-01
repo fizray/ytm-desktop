@@ -173,3 +173,66 @@ func TestParseSuggestionsDeduplicatesRendererText(t *testing.T) {
 		t.Fatalf("suggestions=%v", got)
 	}
 }
+
+func TestPlaylistItemOwnershipAndCapabilityParsing(t *testing.T) {
+	const fixture = `{
+		"contents": [{
+			"gridRenderer": {
+				"items": [
+					{
+						"musicTwoRowItemRenderer": {
+							"title": {"simpleText": "My Owned Playlist"},
+							"subtitle": {"simpleText": "Playlist • You"},
+							"navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL_OWNED", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}}}},
+							"menu": {"menuRenderer": {"items": [
+								{"menuNavigationItemRenderer": {"text": {"runs": [{"text": "Edit playlist"}]}, "icon": {"iconType": "EDIT"}, "navigationEndpoint": {"playlistEditorEndpoint": {"playlistId": "PL_OWNED"}}}},
+								{"menuServiceItemRenderer": {"text": {"runs": [{"text": "Delete playlist"}]}, "icon": {"iconType": "DELETE"}, "serviceEndpoint": {"deletePlaylistEndpoint": {"playlistId": "PL_OWNED"}}}}
+							]}}
+						}
+					},
+					{
+						"musicTwoRowItemRenderer": {
+							"title": {"simpleText": "Curated Read-Only Playlist"},
+							"subtitle": {"simpleText": "Playlist • YouTube Music"},
+							"navigationEndpoint": {"browseEndpoint": {"browseId": "VLRDCLAK5uy_readonly", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}}}},
+							"menu": {"menuRenderer": {"items": [
+								{"toggleMenuServiceItemRenderer": {"defaultServiceEndpoint": {"likeEndpoint": {"status": "INDIFFERENT", "target": {"playlistId": "RDCLAK5uy_readonly"}}}}},
+								{"menuNavigationItemRenderer": {"text": {"runs": [{"text": "Share"}]}, "icon": {"iconType": "SHARE"}}}
+							]}}
+						}
+					},
+					{
+						"musicTwoRowItemRenderer": {
+							"title": {"simpleText": "Bare Unknown Playlist"},
+							"subtitle": {"simpleText": "Playlist"},
+							"navigationEndpoint": {"browseEndpoint": {"browseId": "VLPL_UNKNOWN", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}}}}
+						}
+					}
+				]
+			}
+		}]
+	}`
+	var data any
+	if err := json.Unmarshal([]byte(fixture), &data); err != nil {
+		t.Fatal(err)
+	}
+	page := ParsePage(data, "Library", true)
+	if len(page.Items) != 3 {
+		t.Fatalf("expected 3 playlist items, got %+v", page.Items)
+	}
+
+	owned := page.Items[0]
+	if owned.Kind != "playlist" || owned.Editable == nil || !*owned.Editable || owned.CanReorder == nil || !*owned.CanReorder || owned.CanDelete == nil || !*owned.CanDelete {
+		t.Fatalf("owned playlist item mismatch: %+v", owned)
+	}
+
+	ro := page.Items[1]
+	if ro.Kind != "playlist" || ro.Editable == nil || *ro.Editable || ro.CanReorder == nil || *ro.CanReorder || ro.CanDelete == nil || *ro.CanDelete {
+		t.Fatalf("read-only playlist item should have explicit false: %+v", ro)
+	}
+
+	unk := page.Items[2]
+	if unk.Kind != "playlist" || unk.Editable != nil || unk.CanReorder != nil || unk.CanDelete != nil {
+		t.Fatalf("unknown playlist item should have nil capabilities: %+v", unk)
+	}
+}

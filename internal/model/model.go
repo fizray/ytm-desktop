@@ -41,6 +41,9 @@ type Item struct {
 	SetVideoID          string `json:"setVideoId,omitempty"`
 	Liked               bool   `json:"liked,omitempty"`
 	LibrarySaved        *bool  `json:"librarySaved,omitempty"`
+	Editable            *bool  `json:"editable,omitempty"`
+	CanReorder          *bool  `json:"canReorder,omitempty"`
+	CanDelete           *bool  `json:"canDelete,omitempty"`
 	Recommended         bool   `json:"recommended,omitempty"`
 	ShuffleOrder        *int   `json:"shuffleOrder,omitempty"`
 	QueueSource         string `json:"queueSource,omitempty"`
@@ -59,6 +62,9 @@ type Page struct {
 	Items        []Item  `json:"items"`
 	Personal     bool    `json:"personal"`
 	Continuation string  `json:"continuation,omitempty"`
+	Editable     *bool   `json:"editable,omitempty"`
+	CanReorder   *bool   `json:"canReorder,omitempty"`
+	CanDelete    *bool   `json:"canDelete,omitempty"`
 }
 
 type State struct {

@@ -203,6 +203,12 @@ func parseItem(v any, responsive bool) model.Item {
 		}
 		item.LibrarySaved = saved
 	}
+	if item.Kind == "playlist" {
+		caps := ParsePlaylistItemCapabilities(m)
+		item.Editable = caps.Editable
+		item.CanReorder = caps.CanReorder
+		item.CanDelete = caps.CanDelete
+	}
 	return item
 }
 
@@ -337,6 +343,10 @@ func ParsePage(data any, title string, personal bool) model.Page {
 			p.Shelves = append(p.Shelves, model.Shelf{Title: title, Items: p.Items})
 		}
 	}
+	caps := ParsePlaylistPageCapabilities(data)
+	p.Editable = caps.Editable
+	p.CanReorder = caps.CanReorder
+	p.CanDelete = caps.CanDelete
 	return p
 }
 

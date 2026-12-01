@@ -9,7 +9,32 @@ import (
 	"strings"
 	"time"
 	"ytmusic-desktop/internal/artwork"
+	"ytmusic-desktop/internal/netmeter"
 )
+
+var detectAutoMetered = func() bool {
+	metered, err := netmeter.IsMetered()
+	if err != nil {
+		return false
+	}
+	return metered
+}
+
+// AutoMetered reports whether the OS currently indicates a metered connection.
+func (b *Backend) AutoMetered() bool {
+	return detectAutoMetered()
+}
+
+// SpotifyCanvas returns the registered Spotify Canvas provider, initializing it
+// against the backend secret store if not yet registered.
+func (b *Backend) SpotifyCanvas() *artwork.SpotifyCanvas {
+	if sp, ok := b.Artwork.Provider("spotify").(*artwork.SpotifyCanvas); ok && sp != nil {
+		return sp
+	}
+	sp := artwork.NewSpotifyCanvas(b.Store)
+	b.Artwork.Register(sp)
+	return sp
+}
 
 func safeSignatureURL(raw string) error {
 	u, e := url.Parse(raw)
@@ -18,11 +43,23 @@ func safeSignatureURL(raw string) error {
 	}
 	return nil
 }
+
 func (b *Backend) configureArtwork(f Features) {
-	b.Artwork.Configure(artwork.Config{Priority: append([]string(nil), f.ArtworkProviders...), Disabled: f.ArtworkDisabled, Metered: f.ArtworkMetered, DisableOnMetered: f.ArtworkDisableOnMetered})
+	b.Artwork.Configure(artwork.Config{
+		Priority:         append([]string(nil), f.ArtworkProviders...),
+		Disabled:         f.ArtworkDisabled,
+		Metered:          f.ArtworkMetered,
+		MeteredMode:      f.ArtworkMeteredMode,
+		DisableOnMetered: f.ArtworkDisableOnMetered,
+		AutoMetered:      b.AutoMetered,
+	})
 	b.AppleMusic.SetStorefront(f.AppleMusicStorefront)
 }
+
 func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
+	_ = b.SpotifyCanvas()
+	b.Artwork.SetAutoMetered(b.AutoMetered, b.featureSnapshot().ArtworkMeteredMode)
+
 	mux.HandleFunc("GET /api/artwork/signature/image", func(w http.ResponseWriter, r *http.Request) {
 		f := b.featureSnapshot()
 		if f.SignatureBaseURL == "" {
@@ -50,7 +87,8 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)
 		defer cancel()
-		data, mime, err := cacheImageWithPolicy(ctx, b.ImageCache, client, r.URL.Query().Get("url"), allowed, !(f.ArtworkMetered && f.ArtworkDisableOnMetered))
+		meteredBlocked := f.IsMetered(b.AutoMetered()) && f.ArtworkDisableOnMetered
+		data, mime, err := cacheImageWithPolicy(ctx, b.ImageCache, client, r.URL.Query().Get("url"), allowed, !meteredBlocked)
 		if err != nil {
 			if errors.Is(err, errImageNetworkDisabled) {
 				failure(w, 403, err)
@@ -65,7 +103,21 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/artwork/preferences", func(w http.ResponseWriter, r *http.Request) {
 		f := b.featureSnapshot()
-		jsonOut(w, map[string]any{"providers": f.ArtworkProviders, "disabled": f.ArtworkDisabled, "disableOnMetered": f.ArtworkDisableOnMetered, "metered": f.ArtworkMetered, "appleMusic": map[string]any{"configured": b.AppleMusic.Configured(), "storefront": f.AppleMusicStorefront}, "signature": map[string]any{"configured": f.SignatureBaseURL != "", "baseUrl": f.SignatureBaseURL}, "genreEnabled": f.GenreEnabled})
+		autoMetered := b.AutoMetered()
+		effectiveMetered := f.IsMetered(autoMetered)
+		jsonOut(w, map[string]any{
+			"providers":        f.ArtworkProviders,
+			"disabled":         f.ArtworkDisabled,
+			"disableOnMetered": f.ArtworkDisableOnMetered,
+			"metered":          f.ArtworkMetered,
+			"meteredMode":      f.EffectiveMeteredMode(),
+			"autoMetered":      autoMetered,
+			"effectiveMetered": effectiveMetered,
+			"appleMusic":       map[string]any{"configured": b.AppleMusic.Configured(), "storefront": f.AppleMusicStorefront},
+			"spotify":          b.SpotifyCanvas().Status(),
+			"signature":        map[string]any{"configured": f.SignatureBaseURL != "", "baseUrl": f.SignatureBaseURL},
+			"genreEnabled":     f.GenreEnabled,
+		})
 	})
 	mux.HandleFunc("PUT /api/artwork/preferences", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
@@ -73,6 +125,7 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 			Disabled         map[string]bool `json:"disabled"`
 			DisableOnMetered bool            `json:"disableOnMetered"`
 			Metered          bool            `json:"metered"`
+			MeteredMode      string          `json:"meteredMode"`
 			Storefront       string          `json:"storefront"`
 			GenreEnabled     bool            `json:"genreEnabled"`
 		}
@@ -88,7 +141,17 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		next.ArtworkProviders = v.Providers
 		next.ArtworkDisabled = v.Disabled
 		next.ArtworkDisableOnMetered = v.DisableOnMetered
-		next.ArtworkMetered = v.Metered
+		if v.MeteredMode != "" {
+			next.ArtworkMeteredMode = v.MeteredMode
+			next.ArtworkMetered = v.MeteredMode == "metered"
+		} else {
+			next.ArtworkMetered = v.Metered
+			if v.Metered {
+				next.ArtworkMeteredMode = "metered"
+			} else {
+				next.ArtworkMeteredMode = "unmetered"
+			}
+		}
 		next.AppleMusicStorefront = v.Storefront
 		next.GenreEnabled = v.GenreEnabled
 		err := next.Validate()
@@ -104,7 +167,52 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 			return
 		}
 		b.configureArtwork(next)
-		jsonOut(w, map[string]any{"providers": next.ArtworkProviders, "disabled": next.ArtworkDisabled, "disableOnMetered": next.ArtworkDisableOnMetered, "metered": next.ArtworkMetered, "genreEnabled": next.GenreEnabled})
+		autoMetered := b.AutoMetered()
+		jsonOut(w, map[string]any{
+			"providers":        next.ArtworkProviders,
+			"disabled":         next.ArtworkDisabled,
+			"disableOnMetered": next.ArtworkDisableOnMetered,
+			"metered":          next.ArtworkMetered,
+			"meteredMode":      next.EffectiveMeteredMode(),
+			"autoMetered":      autoMetered,
+			"effectiveMetered": next.IsMetered(autoMetered),
+			"genreEnabled":     next.GenreEnabled,
+		})
+	})
+	mux.HandleFunc("GET /api/artwork/spotify", func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, b.SpotifyCanvas().Status())
+	})
+	mux.HandleFunc("PUT /api/artwork/spotify", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			SpDC        string `json:"spDc"`
+			Cookie      string `json:"cookie"`
+			AccessToken string `json:"accessToken"`
+			Token       string `json:"token"`
+		}
+		if decode(r, &v) != nil {
+			failure(w, 400, errors.New("Spotify Canvas configuration invalid"))
+			return
+		}
+		accessToken := v.AccessToken
+		if accessToken == "" {
+			accessToken = v.Token
+		}
+		sp := b.SpotifyCanvas()
+		if err := sp.ConfigureSession(v.SpDC, v.Cookie, accessToken); err != nil {
+			failure(w, 400, err)
+			return
+		}
+		b.Artwork.ClearCache()
+		jsonOut(w, sp.Status())
+	})
+	mux.HandleFunc("DELETE /api/artwork/spotify", func(w http.ResponseWriter, r *http.Request) {
+		sp := b.SpotifyCanvas()
+		if err := sp.Disconnect(); err != nil {
+			failure(w, 500, err)
+			return
+		}
+		b.Artwork.ClearCache()
+		jsonOut(w, sp.Status())
 	})
 	mux.HandleFunc("PUT /api/artwork/apple-music", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
@@ -214,8 +322,10 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 		defer cancel()
 		result, statuses := b.Artwork.Lookup(ctx, q)
 		f := b.featureSnapshot()
+		autoMetered := b.AutoMetered()
+		effectiveMetered := f.IsMetered(autoMetered)
 		var signStatus artwork.Status
-		if f.ArtworkMetered && f.ArtworkDisableOnMetered {
+		if effectiveMetered && f.ArtworkDisableOnMetered {
 			signStatus = artwork.Status{Provider: "signature", Enabled: false, State: "metered-disabled"}
 		} else if f.SignatureBaseURL != "" && q.Artist != "" {
 			var key string
@@ -235,7 +345,14 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 			signStatus = artwork.Status{Provider: "signature", Enabled: false, State: "not-configured"}
 		}
 		statuses = append(statuses, signStatus)
-		jsonOut(w, map[string]any{"result": result, "statuses": statuses, "fallbackThumbnail": q.Thumbnail})
+		jsonOut(w, map[string]any{
+			"result":            result,
+			"statuses":          statuses,
+			"fallbackThumbnail": q.Thumbnail,
+			"meteredMode":       f.EffectiveMeteredMode(),
+			"autoMetered":       autoMetered,
+			"effectiveMetered":  effectiveMetered,
+		})
 	})
 	mux.HandleFunc("GET /api/genre", func(w http.ResponseWriter, r *http.Request) {
 		artist := strings.TrimSpace(r.URL.Query().Get("artist"))

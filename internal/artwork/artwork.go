@@ -45,7 +45,21 @@ type Config struct {
 	Priority                  []string
 	Disabled                  map[string]bool
 	Metered, DisableOnMetered bool
+	MeteredMode               string
+	AutoMetered               func() bool
 }
+
+func (c Config) EffectiveMetered() bool {
+	switch c.MeteredMode {
+	case "metered":
+		return true
+	case "unmetered":
+		return false
+	default:
+		return c.Metered || (c.AutoMetered != nil && c.AutoMetered())
+	}
+}
+
 type Service struct {
 	mu        sync.Mutex
 	providers map[string]Provider
@@ -60,14 +74,74 @@ type resultCache struct {
 
 func New(providers []Provider, cfg Config) *Service {
 	m := map[string]Provider{}
+	var appleStore *AppleMusic
 	for _, p := range providers {
+		if p == nil {
+			continue
+		}
 		m[p.ID()] = p
+		if am, ok := p.(*AppleMusic); ok {
+			appleStore = am
+		}
+	}
+	if _, ok := m["tidal"]; !ok {
+		m["tidal"] = NewTidalCanvas()
 	}
 	if _, ok := m["community"]; !ok {
 		m["community"] = NewCommunityCanvas()
 	}
+	if _, ok := m["spotify"]; !ok {
+		if appleStore != nil {
+			m["spotify"] = NewSpotifyCanvas(appleStore.store)
+		} else {
+			m["spotify"] = NewSpotifyCanvas(nil)
+		}
+	}
 	return &Service{providers: m, cfg: cfg, cache: map[string]resultCache{}}
 }
+
+func (s *Service) Register(p Provider) {
+	if p == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.providers == nil {
+		s.providers = map[string]Provider{}
+	}
+	s.providers[p.ID()] = p
+	s.cache = map[string]resultCache{}
+	s.mu.Unlock()
+}
+
+func (s *Service) Provider(id string) Provider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.providers[id]; ok {
+		return p
+	}
+	if id == "apple" {
+		return s.providers["apple-music"]
+	}
+	return nil
+}
+
+func (s *Service) ClearCache() {
+	s.mu.Lock()
+	s.cache = map[string]resultCache{}
+	s.mu.Unlock()
+}
+
+func (s *Service) SetAutoMetered(fn func() bool, mode string) {
+	s.mu.Lock()
+	if s.cfg.AutoMetered == nil && fn != nil {
+		s.cfg.AutoMetered = fn
+	}
+	if s.cfg.MeteredMode == "" && mode != "" {
+		s.cfg.MeteredMode = mode
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) Configure(c Config) {
 	s.mu.Lock()
 	s.cfg = c
@@ -77,7 +151,10 @@ func (s *Service) Configure(c Config) {
 func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 	s.mu.Lock()
 	cfg := s.cfg
-	key := strings.ToLower(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%t\x00%s\x00%s\x00%t", q.ID, q.Title, q.Artist, q.Album, q.DurationSeconds, q.ArtistOnly, strings.Join(cfg.Priority, ","), boolKey(cfg.Disabled), cfg.Metered && cfg.DisableOnMetered))
+	s.mu.Unlock()
+	meteredBlocked := cfg.EffectiveMetered() && cfg.DisableOnMetered
+	key := strings.ToLower(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%t\x00%s\x00%s\x00%t", q.ID, q.Title, q.Artist, q.Album, q.DurationSeconds, q.ArtistOnly, strings.Join(cfg.Priority, ","), boolKey(cfg.Disabled), meteredBlocked))
+	s.mu.Lock()
 	if v, ok := s.cache[key]; ok && time.Now().Before(v.expires) {
 		s.mu.Unlock()
 		return v.result, []Status{{Provider: v.result.Provider, Enabled: true, State: "cached"}}
@@ -93,14 +170,14 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 			statuses = append(statuses, Status{Provider: id, State: "disabled"})
 			continue
 		}
-		if cfg.Metered && cfg.DisableOnMetered {
+		if meteredBlocked {
 			statuses = append(statuses, Status{Provider: id, State: "metered-disabled"})
 			continue
 		}
-		p, ok := s.providers[id]
-		if !ok {
+		p := s.Provider(id)
+		if p == nil {
 			state := "unsupported"
-			if id == "apple-music" {
+			if id == "apple-music" || id == "apple" || id == "spotify" {
 				state = "configuration-required"
 			}
 			statuses = append(statuses, Status{Provider: id, Enabled: true, State: state})
