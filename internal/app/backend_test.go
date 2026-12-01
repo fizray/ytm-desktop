@@ -300,3 +300,56 @@ func TestStatusAutoMeteredAndPreferencesPreserveMeteredMode(t *testing.T) {
 		t.Fatalf("omitted artworkMeteredMode was not preserved: got %q, want %q", prefs.ArtworkMeteredMode, "unmetered")
 	}
 }
+
+func TestPreferencesOLEDThemeAndCoverTintPersistence(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Features.CoverTint == nil || !*b.Features.CoverTint {
+		t.Fatalf("default CoverTint should be true, got %v", b.Features.CoverTint)
+	}
+	h := b.Handler(nil)
+
+	// Save theme="oled" and coverTint=false.
+	put := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(`{"version":1,"hiddenShelves":[],"theme":"oled","coverTint":false,"font":"system","playerMode":"full","language":"en","audioCacheBytes":536870912,"imageCacheBytes":134217728}`))
+	put.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, put)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT oled/coverTint=false failed: %d (%s)", w.Code, w.Body.String())
+	}
+	var saved Features
+	if err := json.Unmarshal(w.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Theme != "oled" || saved.CoverTint == nil || *saved.CoverTint {
+		t.Fatalf("unexpected saved preferences: theme=%q coverTint=%v", saved.Theme, saved.CoverTint)
+	}
+
+	// Partial update omitting coverTint must preserve false.
+	partial := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(`{"version":1,"hiddenShelves":[],"theme":"oled","font":"system","playerMode":"compact","language":"en","audioCacheBytes":536870912,"imageCacheBytes":134217728}`))
+	partial.Header.Set("X-YTM-Client", "desktop")
+	pw := httptest.NewRecorder()
+	h.ServeHTTP(pw, partial)
+	if pw.Code != http.StatusOK {
+		t.Fatalf("partial PUT failed: %d (%s)", pw.Code, pw.Body.String())
+	}
+	var afterPartial Features
+	if err := json.Unmarshal(pw.Body.Bytes(), &afterPartial); err != nil {
+		t.Fatal(err)
+	}
+	if afterPartial.Theme != "oled" || afterPartial.PlayerMode != "compact" || afterPartial.CoverTint == nil || *afterPartial.CoverTint {
+		t.Fatalf("partial PUT lost coverTint=false or oled: theme=%q mode=%q coverTint=%v", afterPartial.Theme, afterPartial.PlayerMode, afterPartial.CoverTint)
+	}
+
+	// Reload from disk and verify oled + coverTint=false survived restart.
+	reloaded, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Features.Theme != "oled" || reloaded.Features.CoverTint == nil || *reloaded.Features.CoverTint {
+		t.Fatalf("reloaded preferences lost oled/coverTint=false: theme=%q coverTint=%v", reloaded.Features.Theme, reloaded.Features.CoverTint)
+	}
+}

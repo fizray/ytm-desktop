@@ -141,6 +141,7 @@ func New(dir string) (*Backend, error) {
 	if features.AppleMusicStorefront == "" {
 		features.AppleMusicStorefront = "us"
 	}
+	normalizeFeatures(&features)
 	if e := features.Validate(); e != nil {
 		return nil, e
 	}
@@ -275,6 +276,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		previous := b.Features
 		b.mu.Unlock()
 		preserveOmittedFeatures(&v, previous, provided)
+		normalizeFeatures(&v)
 		if v.Validate() != nil {
 			failure(w, 400, errors.New("Pengaturan tidak valid"))
 			return
@@ -445,6 +447,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			artworkPrefs = artworkPreferencesFrom(oldFeatures)
 			artworkPrefs.apply(&v.Features)
 		}
+		normalizeFeatures(&v.Features)
 		if v.Features.Validate() != nil {
 			failure(w, 400, errors.New("Berkas backup tidak valid"))
 			return
@@ -952,6 +955,13 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 }
 
 func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json.RawMessage) {
+	if _, ok := raw["coverTint"]; !ok {
+		if previous.CoverTint != nil {
+			v.CoverTint = boolPtr(*previous.CoverTint)
+		} else {
+			v.CoverTint = boolPtr(true)
+		}
+	}
 	if _, ok := raw["scrobbleMinTrackSeconds"]; !ok {
 		v.ScrobbleMinTrackSeconds = previous.ScrobbleMinTrackSeconds
 	}
