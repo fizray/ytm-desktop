@@ -64,9 +64,9 @@ func main() {
 		}
 		winOptions.AdditionalBrowserArgs = append(winOptions.AdditionalBrowserArgs, fmt.Sprintf("--remote-debugging-port=%d", *debugPort), "--remote-debugging-address=127.0.0.1")
 	}
-	desktop := application.New(application.Options{Name: "YouTube Music Desktop", Description: "Personal music workspace", Windows: winOptions, OnShutdown: cancel, Assets: application.AssetOptions{Handler: b.Handler(application.BundledAssetFileServer(assets))}})
+	desktop := application.New(application.Options{Name: "ytmd", Description: "Personal music workspace", Windows: winOptions, OnShutdown: cancel, Assets: application.AssetOptions{Handler: b.Handler(application.BundledAssetFileServer(assets))}})
 	b.Quit = desktop.Quit
-	window := desktop.Window.NewWithOptions(application.WebviewWindowOptions{Title: "YouTube Music Desktop", Width: 1440, Height: 940, MinWidth: 880, MinHeight: 640, URL: "/", BackgroundColour: application.NewRGB(20, 20, 22)})
+	window := desktop.Window.NewWithOptions(application.WebviewWindowOptions{Title: "ytmd", Width: 1440, Height: 940, MinWidth: 880, MinHeight: 640, URL: "/", BackgroundColour: application.NewRGB(20, 20, 22)})
 	b.NativeMedia = winmedia.New()
 	desktop.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		b.NativeMedia.Attach(ctx, func(action string) {
@@ -76,11 +76,11 @@ func main() {
 	})
 	tray := desktop.SystemTray.New()
 	tray.SetIcon(trayIcon)
-	tray.SetTooltip("YouTube Music Desktop")
+	tray.SetTooltip("ytmd")
 	menu := desktop.NewMenu()
-	menu.Add("Buka YouTube Music Desktop").OnClick(func(*application.Context) { window.Show(); window.Focus() })
+	menu.Add("Open ytmd").OnClick(func(*application.Context) { window.Show(); window.Focus() })
 	menu.AddSeparator()
-	menu.Add("Keluar").OnClick(func(*application.Context) { desktop.Quit() })
+	menu.Add("Quit").OnClick(func(*application.Context) { desktop.Quit() })
 	tray.SetMenu(menu)
 	tray.OnClick(func() { window.Show(); window.Focus() })
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { window.Hide(); e.Cancel() })

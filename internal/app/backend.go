@@ -33,6 +33,7 @@ type Backend struct {
 	Music             *music.Client
 	Resolver          *music.Resolver
 	ImageCache        *music.DiskCache
+	ImageHTTP         *http.Client
 	Browser           *auth.Browser
 	LastFM            *scrobble.Manager
 	ListenBrainz      *integrations.ListenBrainz
@@ -157,12 +158,12 @@ func New(dir string) (*Backend, error) {
 	if e != nil {
 		return nil, e
 	}
-	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) { return ytmLyricsFetch(ctx, c, t) }}}, lyrics.Config{Priority: features.LyricsProviders, Disabled: features.LyricsDisabled, PreferWords: features.LyricsPreferWords, Offset: time.Duration(features.LyricsOffsetSeconds) * time.Second})
+	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) { return ytmLyricsFetch(ctx, c, t) }}}, lyrics.Config{Priority: features.LyricsProviders, Disabled: features.LyricsDisabled, PreferWords: features.LyricsPreferWords, Offset: 0})
 	translator := lyrics.NewTranslator(s)
 	apple := artwork.NewAppleMusic(s)
 	apple.SetStorefront(features.AppleMusicStorefront)
 	art := artwork.New([]artwork.Provider{apple, artwork.ITunes{}}, artwork.Config{Priority: features.ArtworkProviders, Disabled: features.ArtworkDisabled, Metered: features.ArtworkMetered, DisableOnMetered: features.ArtworkDisableOnMetered})
-	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator, Artwork: art, AppleMusic: apple, Genres: artwork.NewMusicBrainz(), Signature: &artwork.SignatureClient{}}, nil
+	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, ImageHTTP: imageClient(), Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator, Artwork: art, AppleMusic: apple, Genres: artwork.NewMusicBrainz(), Signature: &artwork.SignatureClient{}}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -216,13 +217,17 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		raw := r.URL.Query().Get("url")
 		ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second)
 		defer cancel()
-		data, mime, e := cacheImage(ctx, b.ImageCache, imageClient(), raw)
+		client := b.ImageHTTP
+		if client == nil {
+			client = imageClient()
+		}
+		data, mime, e := cacheImage(ctx, b.ImageCache, client, raw)
 		if e != nil {
 			failure(w, 400, e)
 			return
 		}
 		w.Header().Set("Content-Type", mime)
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "private, max-age=86400")
 		_, _ = w.Write(data)
 	})
 	b.registerCatalog(mux)
@@ -381,7 +386,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 400, errors.New("Berkas backup tidak valid"))
 			return
 		}
-		validationDir, e := os.MkdirTemp("", "ytmusic-backup-validation-")
+		validationDir, e := os.MkdirTemp("", "ytmd-backup-validation-")
 		if e != nil {
 			failure(w, 500, e)
 			return
@@ -924,15 +929,22 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		if strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/api/audio/") {
-			if r.Header.Get("X-YTM-Client") != "desktop" {
-				failure(w, 403, errors.New("Permintaan aplikasi diperlukan"))
-				return
-			}
-			if o := r.Header.Get("Origin"); o != "" && o != "http://wails.localhost" && o != "https://wails.localhost" && o != "wails://wails.localhost" && o != "http://127.0.0.1:5173" && o != "http://127.0.0.1:34115" {
-				failure(w, 403, errors.New("Origin tidak diizinkan"))
-				return
+			if r.Method == http.MethodGet && isImageProxyPath(r.URL.Path) {
+				if !allowSameOriginImageRequest(r) {
+					failure(w, 403, errors.New("Permintaan aplikasi diperlukan"))
+					return
+				}
+			} else {
+				if r.Header.Get("X-YTM-Client") != "desktop" {
+					failure(w, 403, errors.New("Permintaan aplikasi diperlukan"))
+					return
+				}
+				if o := r.Header.Get("Origin"); o != "" && !allowedLocalOrigin(o, r.Host) {
+					failure(w, 403, errors.New("Origin tidak diizinkan"))
+					return
+				}
 			}
 		}
 		mux.ServeHTTP(w, r)
@@ -1198,4 +1210,4 @@ func ListenedDelta(elapsed, advanced float64, playing bool) float64 {
 	return elapsed
 }
 
-func (b *Backend) String() string { return fmt.Sprintf("YouTube Music Desktop (%s)", b.Store.Dir) }
+func (b *Backend) String() string { return fmt.Sprintf("ytmd (%s)", b.Store.Dir) }

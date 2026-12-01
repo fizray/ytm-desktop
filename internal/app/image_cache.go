@@ -107,3 +107,67 @@ func imageClient() *http.Client {
 		return nil
 	}}
 }
+
+func isImageProxyPath(path string) bool {
+	return path == "/api/image" || path == "/api/artwork/signature/image"
+}
+
+func allowedLocalOrigin(raw, reqHost string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return allowedLocalURLOrigin(u, reqHost)
+}
+
+func allowedLocalReferer(raw, reqHost string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Host == "" {
+		return false
+	}
+	return allowedLocalURLOrigin(u, reqHost)
+}
+
+func allowedLocalURLOrigin(u *url.URL, reqHost string) bool {
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	switch host {
+	case "wails.localhost":
+		if u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "wails" {
+			return false
+		}
+		return port == "" || port == "80" || port == "443" || (reqHost != "" && strings.EqualFold(u.Host, reqHost))
+	case "127.0.0.1", "::1", "localhost":
+		if u.Scheme != "http" {
+			return false
+		}
+		return port == "5173" || port == "34115" || (reqHost != "" && strings.EqualFold(u.Host, reqHost))
+	default:
+		return false
+	}
+}
+
+// allowSameOriginImageRequest authorizes native browser <img> requests to
+// /api/image and /api/artwork/signature/image while rejecting cross-site/CSRF
+// requests. Existing X-YTM-Client: desktop callers remain accepted unless
+// explicitly marked cross-site or carrying a disallowed Origin/Referer.
+func allowSameOriginImageRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet || !isImageProxyPath(r.URL.Path) {
+		return false
+	}
+	if o := strings.TrimSpace(r.Header.Get("Origin")); o != "" && !allowedLocalOrigin(o, r.Host) {
+		return false
+	}
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if sfs != "" && sfs != "same-origin" {
+		return false
+	}
+	ref := strings.TrimSpace(r.Header.Get("Referer"))
+	if ref != "" && !allowedLocalReferer(ref, r.Host) {
+		return false
+	}
+	if r.Header.Get("X-YTM-Client") == "desktop" {
+		return true
+	}
+	return sfs == "same-origin" || ref != ""
+}
