@@ -633,7 +633,7 @@ function ArtworkImage({
       alt={alt}
       loading="lazy"
       decoding="async"
-      referrerPolicy="no-referrer"
+      referrerPolicy="same-origin"
       onError={() => setFailed(true)}
     />
   );

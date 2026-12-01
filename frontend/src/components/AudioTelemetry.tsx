@@ -97,7 +97,15 @@ export function AudioTelemetry({
       <dl className="telemetry-list">
         <div className="audio-detail">
           <dt>{en ? "Source" : "Sumber"}</dt>
-          <dd>{current ? "YouTube Music (relay lokal)" : (en ? "Unavailable" : "Tidak tersedia")}</dd>
+          <dd>
+            {current
+              ? en
+                ? "YouTube Music (local relay)"
+                : "YouTube Music (relay lokal)"
+              : en
+                ? "Unavailable"
+                : "Tidak tersedia"}
+          </dd>
         </div>
         <div className="audio-detail">
           <dt>Codec</dt>
@@ -113,15 +121,41 @@ export function AudioTelemetry({
         </div>
         <div className="audio-detail">
           <dt>{en ? "Channels & Bit depth" : "Channel & Bit depth"}</dt>
-          <dd>{stream?.channels ? `${stream.channels} channel · 16-bit` : (nativeMode ? "2 channel · 16-bit PCM" : (en ? "Unavailable" : "Tidak tersedia"))}</dd>
+          <dd>
+            {stream?.channels
+              ? en
+                ? `${stream.channels} ch · 16-bit`
+                : `${stream.channels} channel · 16-bit`
+              : nativeMode
+                ? en
+                  ? "2 ch · 16-bit PCM"
+                  : "2 channel · 16-bit PCM"
+                : en
+                  ? "Unavailable"
+                  : "Tidak tersedia"}
+          </dd>
         </div>
         <div className="audio-detail">
           <dt>{en ? "Output format" : "Format output"}</dt>
-          <dd>{nativeMode ? (nativeStatus?.output || "PCM16 stereo 48000 Hz") : "Shared WebView (sistem mixer)"}</dd>
+          <dd>
+            {nativeMode
+              ? nativeStatus?.output || "PCM16 stereo 48000 Hz"
+              : en
+                ? "Shared WebView (system mixer)"
+                : "Shared WebView (sistem mixer)"}
+          </dd>
         </div>
         <div className="audio-detail">
           <dt>Exclusive mode</dt>
-          <dd>{nativeMode ? "Aktif (WASAPI Exclusive)" : "Nonaktif (Shared)"}</dd>
+          <dd>
+            {nativeMode
+              ? en
+                ? "Active (WASAPI Exclusive)"
+                : "Aktif (WASAPI Exclusive)"
+              : en
+                ? "Inactive (Shared)"
+                : "Nonaktif (Shared)"}
+          </dd>
         </div>
         <div className="audio-detail">
           <dt>{en ? "Buffer & readiness" : "Buffer & kesiapan"}</dt>
@@ -131,8 +165,12 @@ export function AudioTelemetry({
           <dt>{en ? "Active processing" : "Pemrosesan aktif"}</dt>
           <dd>
             {nativeMode
-              ? `FFmpeg resample (48 kHz PCM16) · software gain (${Math.round((nativeStatus?.volume ?? volume) * 100)}%) · bukan bit-perfect`
-              : `Browser HTMLAudioElement · sistem mixer (${Math.round(volume * 100)}%)`}
+              ? en
+                ? `FFmpeg resample (48 kHz PCM16) · software gain (${Math.round((nativeStatus?.volume ?? volume) * 100)}%) · not bit-perfect`
+                : `FFmpeg resample (48 kHz PCM16) · software gain (${Math.round((nativeStatus?.volume ?? volume) * 100)}%) · bukan bit-perfect`
+              : en
+                ? `Browser HTMLAudioElement · system mixer (${Math.round(volume * 100)}%)`
+                : `Browser HTMLAudioElement · sistem mixer (${Math.round(volume * 100)}%)`}
           </dd>
         </div>
         {nativeMode && (

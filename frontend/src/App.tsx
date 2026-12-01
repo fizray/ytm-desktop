@@ -756,7 +756,7 @@ export default function App() {
     let cancelled = false;
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.referrerPolicy = "no-referrer";
+    img.referrerPolicy = "same-origin";
     img.onload = () => {
       if (cancelled) return;
       try {

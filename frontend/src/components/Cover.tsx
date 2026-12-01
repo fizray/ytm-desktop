@@ -70,7 +70,7 @@ export function Cover({
         loading={priority ? "eager" : "lazy"}
         decoding="async"
         fetchPriority={priority ? "high" : undefined}
-        referrerPolicy="no-referrer"
+        referrerPolicy="same-origin"
         onError={() => setFailed(true)}
       />
     );
