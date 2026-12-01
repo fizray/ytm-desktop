@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,37 +60,95 @@ type Config struct {
 type Service struct {
 	providers map[string]Provider
 	cfg       Config
+	gen       uint64
 	mu        sync.Mutex
 	cache     map[string]Document
 }
 
-func New(providers []Provider, cfg Config) *Service {
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = 5 * time.Second
+func cloneConfig(c Config) Config {
+	if c.Timeout <= 0 {
+		c.Timeout = 5 * time.Second
 	}
+	if len(c.Priority) > 0 {
+		c.Priority = append([]string(nil), c.Priority...)
+	}
+	if len(c.Disabled) > 0 {
+		disabled := make(map[string]bool, len(c.Disabled))
+		for k, v := range c.Disabled {
+			disabled[k] = v
+		}
+		c.Disabled = disabled
+	}
+	return c
+}
+
+func New(providers []Provider, cfg Config) *Service {
+	cfg = cloneConfig(cfg)
 	m := map[string]Provider{}
 	for _, p := range providers {
 		m[p.ID()] = p
 	}
 	return &Service{providers: m, cfg: cfg, cache: map[string]Document{}}
 }
+
 func (s *Service) Configure(c Config) {
-	if c.Timeout <= 0 {
-		c.Timeout = 5 * time.Second
-	}
+	c = cloneConfig(c)
 	s.mu.Lock()
+	s.gen++
 	s.cfg = c
 	s.cache = map[string]Document{}
 	s.mu.Unlock()
 }
+
+func documentTimingRank(d Document) int {
+	if len(d.Lines) == 0 {
+		return 0
+	}
+	for _, line := range d.Lines {
+		if len(line.Words) > 0 {
+			return 2
+		}
+	}
+	return 1
+}
+
+func cloneDocument(d Document) Document {
+	if len(d.Lines) > 0 {
+		lines := make([]Line, len(d.Lines))
+		for i, line := range d.Lines {
+			if len(line.Words) > 0 {
+				words := make([]Word, len(line.Words))
+				copy(words, line.Words)
+				line.Words = words
+			}
+			lines[i] = line
+		}
+		d.Lines = lines
+	}
+	return d
+}
+
+func (s *Service) cacheResult(selected string, gen uint64, key string, d Document) {
+	if selected != "" {
+		return
+	}
+	cached := cloneDocument(d)
+	s.mu.Lock()
+	if s.gen == gen {
+		s.cache[key] = cached
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Document, []Status, error) {
 	s.mu.Lock()
 	cfg := s.cfg
+	gen := s.gen
 	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", t.ID, t.Title, t.Artist, t.Album, t.Duration)
 	if selected == "" {
 		if d, ok := s.cache[key]; ok {
 			s.mu.Unlock()
-			return d, []Status{{Provider: d.Provider, Enabled: true, State: "cached"}}, nil
+			return cloneDocument(d), []Status{{Provider: d.Provider, Enabled: true, State: "cached"}}, nil
 		}
 	}
 	s.mu.Unlock()
@@ -96,7 +157,8 @@ func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Documen
 		order = []string{selected}
 	}
 	statuses := []Status{}
-	var plainFallback *Document
+	var bestFallback *Document
+	bestRank := -1
 	for _, id := range order {
 		p, ok := s.providers[id]
 		if !ok {
@@ -118,6 +180,7 @@ func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Documen
 			statuses = append(statuses, Status{Provider: id, Enabled: true, State: state, Error: err.Error()})
 			continue
 		}
+		d = cloneDocument(d)
 		d.Track = t
 		d.Provider = id
 		statuses = append(statuses, Status{Provider: id, Enabled: true, State: "ok"})
@@ -133,43 +196,147 @@ func (s *Service) Lookup(ctx context.Context, t Track, selected string) (Documen
 				}
 			}
 		}
-		if cfg.PreferWords && len(d.Lines) > 0 {
-			hasWords := false
-			for _, line := range d.Lines {
-				if len(line.Words) > 0 {
-					hasWords = true
-					break
+		if cfg.PreferWords && selected == "" {
+			rank := documentTimingRank(d)
+			if rank < 2 {
+				if bestFallback == nil || rank > bestRank {
+					cp := d
+					bestFallback = &cp
+					bestRank = rank
 				}
-			}
-			if !hasWords {
-				cp := d
-				plainFallback = &cp
 				continue
 			}
 		}
-		s.mu.Lock()
-		s.cache[key] = d
-		s.mu.Unlock()
+		s.cacheResult(selected, gen, key, d)
 		return d, statuses, nil
 	}
-	if plainFallback != nil {
-		d := *plainFallback
-		s.mu.Lock()
-		s.cache[key] = d
-		s.mu.Unlock()
+	if bestFallback != nil {
+		d := *bestFallback
+		s.cacheResult(selected, gen, key, d)
 		return d, statuses, nil
 	}
 	return Document{}, statuses, errors.New("lyrics unavailable")
 }
 
+const (
+	defaultLRCLIBUserAgent = "ytmd/1.0"
+	lrclibMaxRetryWait     = 10 * time.Second
+	lrclibResponseLimit    = 2 << 20
+)
+
+var lrclibBackoff = struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}{
+	until: map[string]time.Time{},
+}
+
+func getLRCLIBBackoff(base string) time.Time {
+	lrclibBackoff.mu.Lock()
+	defer lrclibBackoff.mu.Unlock()
+	return lrclibBackoff.until[base]
+}
+
+func setLRCLIBBackoff(base string, until, now time.Time) {
+	lrclibBackoff.mu.Lock()
+	defer lrclibBackoff.mu.Unlock()
+	if len(lrclibBackoff.until) > 32 {
+		for k, v := range lrclibBackoff.until {
+			if !v.After(now) {
+				delete(lrclibBackoff.until, k)
+			}
+		}
+	}
+	if existing, ok := lrclibBackoff.until[base]; !ok || until.After(existing) {
+		lrclibBackoff.until[base] = until
+	}
+}
+
 type LRCLIB struct {
-	HTTP    *http.Client
-	BaseURL string
+	HTTP      *http.Client
+	BaseURL   string
+	UserAgent string
+
+	now    func() time.Time
+	sleep  func(context.Context, time.Duration) error
+	jitter func(time.Duration) time.Duration
+}
+
+func (p LRCLIB) nowTime() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+func (p LRCLIB) sleepWait(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if p.sleep != nil {
+		return p.sleep(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (p LRCLIB) jitterDelay(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	if p.jitter != nil {
+		return p.jitter(base)
+	}
+	maxJitter := int64(float64(base) * 0.30)
+	if maxJitter <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(maxJitter + 1))
+}
+
+func parseRetryAfter(header string, now time.Time, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(header)
+	if raw == "" {
+		return fallback
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		d := when.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+		return d
+	}
+	return fallback
+}
+
+func canWaitWithinBudget(ctx context.Context, now time.Time, wait time.Duration) bool {
+	if wait <= 0 {
+		return true
+	}
+	if wait > lrclibMaxRetryWait {
+		return false
+	}
+	if deadline, ok := ctx.Deadline(); ok && now.Add(wait).After(deadline) {
+		return false
+	}
+	return true
 }
 
 func (p LRCLIB) ID() string { return "lrclib" }
 func (p LRCLIB) Lookup(ctx context.Context, t Track) (Document, error) {
-	base := p.BaseURL
+	base := strings.TrimRight(p.BaseURL, "/")
 	if base == "" {
 		base = "https://lrclib.net"
 	}
@@ -177,7 +344,27 @@ func (p LRCLIB) Lookup(ctx context.Context, t Track) (Document, error) {
 	if client == nil {
 		client = &http.Client{}
 	}
-	u, _ := url.Parse(strings.TrimRight(base, "/") + "/api/get")
+	ua := strings.TrimSpace(p.UserAgent)
+	if ua == "" {
+		ua = defaultLRCLIBUserAgent
+	}
+
+	if until := getLRCLIBBackoff(base); !until.IsZero() {
+		now := p.nowTime()
+		if remaining := until.Sub(now); remaining > 0 {
+			if !canWaitWithinBudget(ctx, now, remaining) {
+				return Document{}, fmt.Errorf("LRCLIB rate limited, retry after %s", remaining.Round(time.Second))
+			}
+			if err := p.sleepWait(ctx, remaining); err != nil {
+				return Document{}, err
+			}
+		}
+	}
+
+	u, err := url.Parse(base + "/api/get")
+	if err != nil {
+		return Document{}, err
+	}
 	q := u.Query()
 	q.Set("track_name", t.Title)
 	q.Set("artist_name", t.Artist)
@@ -185,42 +372,103 @@ func (p LRCLIB) Lookup(ctx context.Context, t Track) (Document, error) {
 		q.Set("album_name", t.Album)
 	}
 	if t.Duration > 0 {
-		q.Set("duration", fmt.Sprintf("%.0f", t.Duration.Seconds()))
+		secs := int(math.Round(t.Duration.Seconds()))
+		if secs >= 1 && secs <= 3600 {
+			q.Set("duration", strconv.Itoa(secs))
+		}
 	}
 	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return Document{}, err
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return Document{}, err
+	endpoint := u.String()
+
+	var res *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return Document{}, err
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Accept", "application/json")
+		res, err = client.Do(req)
+		if err != nil {
+			return Document{}, err
+		}
+		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+			fallback := time.Second
+			if res.StatusCode == http.StatusTooManyRequests {
+				fallback = 5 * time.Second
+			}
+			now := p.nowTime()
+			baseDelay := parseRetryAfter(res.Header.Get("Retry-After"), now, fallback)
+			wait := baseDelay + p.jitterDelay(baseDelay)
+			if wait > 0 {
+				setLRCLIBBackoff(base, now.Add(wait), now)
+			}
+			statusCode := res.StatusCode
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+			res.Body.Close()
+			if attempt == 0 && canWaitWithinBudget(ctx, now, wait) {
+				if err := p.sleepWait(ctx, wait); err != nil {
+					return Document{}, err
+				}
+				continue
+			}
+			return Document{}, fmt.Errorf("LRCLIB HTTP %d (retry after %s)", statusCode, wait.Round(time.Second))
+		}
+		break
 	}
 	defer res.Body.Close()
-	if res.StatusCode == 404 {
+	if res.StatusCode == http.StatusNotFound {
 		return Document{}, errors.New("lyrics not found")
 	}
-	if res.StatusCode != 200 {
+	if res.StatusCode != http.StatusOK {
 		return Document{}, fmt.Errorf("LRCLIB HTTP %d", res.StatusCode)
 	}
 	var body struct {
-		Plain  string `json:"plainLyrics"`
-		Synced string `json:"syncedLyrics"`
+		Instrumental bool   `json:"instrumental"`
+		HasWordSync  bool   `json:"hasWordSync"`
+		Plain        string `json:"plainLyrics"`
+		Synced       string `json:"syncedLyrics"`
+		Lyricsfile   string `json:"lyricsfile"`
 	}
-	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body); err != nil {
+	if err = json.NewDecoder(io.LimitReader(res.Body, lrclibResponseLimit)).Decode(&body); err != nil {
 		return Document{}, err
 	}
-	lines := ParseLRC(body.Synced)
+	lrcLines := ParseLRC(body.Synced)
+	var lfLines []Line
+	if body.Lyricsfile != "" {
+		lfLines = ParseLyricsfile(body.Lyricsfile)
+	}
+	var lines []Line
+	switch {
+	case body.HasWordSync && documentTimingRank(Document{Lines: lfLines}) == 2:
+		lines = lfLines
+	case len(lrcLines) > 0:
+		lines = lrcLines
+	case len(lfLines) > 0:
+		lines = lfLines
+	}
 	plain := body.Plain
 	if plain == "" && len(lines) > 0 {
 		for _, l := range lines {
 			plain += l.Text + "\n"
 		}
 	}
-	if plain == "" {
+	if strings.TrimSpace(plain) == "" {
+		if body.Instrumental {
+			return Document{}, errors.New("LRCLIB track is instrumental")
+		}
 		return Document{}, errors.New("LRCLIB returned no lyrics")
 	}
 	return Document{Provider: p.ID(), Lines: lines, Plain: strings.TrimSpace(plain)}, nil
+}
+
+func validWordTimings(words []Word) bool {
+	for i, w := range words {
+		if w.Start < 0 || (i > 0 && w.Start < words[i-1].Start) {
+			return false
+		}
+	}
+	return true
 }
 
 var stamp = regexp.MustCompile(`^\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\](.*)$`)
@@ -259,7 +507,10 @@ func ParseLRC(input string) []Line {
 				line.Words = append(line.Words, Word{Text: word, Start: at})
 			}
 		}
-		line.Text = wordStamp.ReplaceAllString(text, "")
+		if len(line.Words) > 0 && !validWordTimings(line.Words) {
+			line.Words = nil
+		}
+		line.Text = strings.TrimSpace(wordStamp.ReplaceAllString(text, ""))
 		if line.Text != "" {
 			out = append(out, line)
 		}

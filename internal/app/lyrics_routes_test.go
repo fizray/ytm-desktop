@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"ytmusic-desktop/internal/lyrics"
 )
 
@@ -232,5 +233,109 @@ func TestYTMUsesLyricsTabBrowseEndpoint(t *testing.T) {
 	id := lyricsBrowseID(map[string]any{"title": map[string]any{"simpleText": "Home"}})
 	if id != "" {
 		t.Fatalf("selected unrelated tab: %q", id)
+	}
+}
+
+type stubLyricsProvider struct {
+	id  string
+	doc lyrics.Document
+}
+
+func (p stubLyricsProvider) ID() string { return p.id }
+func (p stubLyricsProvider) Lookup(context.Context, lyrics.Track) (lyrics.Document, error) {
+	return p.doc, nil
+}
+
+// TestLyricsOffsetPreferenceKeepsAPITimestampsRaw locks the canonical single-source
+// LyricsOffsetSeconds contract: the backend persists and returns offsetSeconds as a user
+// preference, while GET /api/lyrics and POST /api/lyrics/import always return raw provider
+// timestamps (Offset: 0). The frontend LyricsPanel applies offsetSeconds exactly once
+// across synced focus, word highlight, click-to-seek, imported lyrics, and romanization.
+func TestLyricsOffsetPreferenceKeepsAPITimestampsRaw(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStart := 10 * time.Second
+	rawSecondWord := 10500 * time.Millisecond
+	b.Lyrics = lyrics.New([]lyrics.Provider{stubLyricsProvider{
+		id: "lrclib",
+		doc: lyrics.Document{
+			Plain: "Hello world",
+			Lines: []lyrics.Line{{
+				Start: rawStart,
+				Text:  "Hello world",
+				Words: []lyrics.Word{
+					{Text: "Hello", Start: rawStart},
+					{Text: "world", Start: rawSecondWord},
+				},
+			}},
+		},
+	}}, lyrics.Config{Priority: []string{"lrclib"}})
+
+	h := b.Handler(nil)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	for _, offset := range []int{5, -4} {
+		prefsBody, _ := json.Marshal(map[string]any{
+			"providers":     []string{"lrclib"},
+			"disabled":      map[string]bool{},
+			"preferWords":   true,
+			"offsetSeconds": offset,
+		})
+		w := request("PUT", "/api/lyrics/preferences", string(prefsBody))
+		if w.Code != 200 {
+			t.Fatalf("PUT preferences offset=%d failed: %d %s", offset, w.Code, w.Body.String())
+		}
+		var prefResp struct {
+			OffsetSeconds int `json:"offsetSeconds"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &prefResp); err != nil || prefResp.OffsetSeconds != offset {
+			t.Fatalf("expected PUT offsetSeconds=%d, got %+v err=%v", offset, prefResp, err)
+		}
+
+		w = request("GET", "/api/lyrics/preferences", "")
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &prefResp) != nil || prefResp.OffsetSeconds != offset {
+			t.Fatalf("expected GET offsetSeconds=%d, got %d %s", offset, w.Code, w.Body.String())
+		}
+
+		w = request("GET", "/api/lyrics?id=abc12345678&title=Fixture&artist=Artist", "")
+		if w.Code != 200 {
+			t.Fatalf("GET /api/lyrics offset=%d failed: %d %s", offset, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Document lyrics.Document `json:"document"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Document.Lines) != 1 || len(resp.Document.Lines[0].Words) != 2 {
+			t.Fatalf("unexpected lyrics payload: %+v", resp.Document)
+		}
+		if resp.Document.Lines[0].Start != rawStart {
+			t.Fatalf("offset=%d shifted line start: got %v want raw %v", offset, resp.Document.Lines[0].Start, rawStart)
+		}
+		if resp.Document.Lines[0].Words[0].Start != rawStart || resp.Document.Lines[0].Words[1].Start != rawSecondWord {
+			t.Fatalf("offset=%d shifted word starts: got %+v want raw %v/%v", offset, resp.Document.Lines[0].Words, rawStart, rawSecondWord)
+		}
+	}
+
+	// Imported .lrc timestamps must also remain raw while offsetSeconds != 0.
+	w := request("POST", "/api/lyrics/import?filename=fixture.lrc", "[00:10.00]Hello world")
+	if w.Code != 200 {
+		t.Fatalf("POST /api/lyrics/import failed: %d %s", w.Code, w.Body.String())
+	}
+	var imported lyrics.Document
+	if err := json.Unmarshal(w.Body.Bytes(), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if len(imported.Lines) != 1 || imported.Lines[0].Start != rawStart {
+		t.Fatalf("imported lyrics timestamp not raw: %+v", imported)
 	}
 }
