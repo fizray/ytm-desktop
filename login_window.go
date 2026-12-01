@@ -17,15 +17,15 @@ func runLoginWindow(dataDir, profile string, port int) error {
 		return err
 	}
 	if port < 1024 || port > 65535 {
-		return errors.New("Port dialog login tidak valid")
+		return errors.New("Invalid ytmd login dialog port")
 	}
 	login := application.New(application.Options{
-		Name: "Music Desktop Login", Description: "Google account sign-in",
+		Name: "ytmd Login", Description: "Google account sign-in",
 		Windows: application.WindowsOptions{WebviewUserDataPath: profile, AdditionalBrowserArgs: []string{fmt.Sprintf("--remote-debugging-port=%d", port), "--remote-debugging-address=127.0.0.1"}},
 		Assets:  application.AssetOptions{Handler: http.NotFoundHandler()},
 	})
 	login.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "google-login", Title: "Masuk Google — Music Desktop", Width: 560, Height: 780, MinWidth: 440, MinHeight: 640,
+		Name: "google-login", Title: "Sign in with Google — ytmd", Width: 560, Height: 780, MinWidth: 440, MinHeight: 640,
 		URL:             "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F",
 		DevToolsEnabled: false, DefaultContextMenuDisabled: true,
 	})

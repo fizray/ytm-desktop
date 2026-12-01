@@ -15,16 +15,26 @@ type Store struct {
 	restoreHook func(boundary, name string) error
 }
 
+var userConfigDir = os.UserConfigDir
+
 func New(dir string) (*Store, error) {
-	if dir == "" {
-		base, err := os.UserConfigDir()
+	useDefault := dir == ""
+	var legacyDir string
+	if useDefault {
+		base, err := userConfigDir()
 		if err != nil {
 			return nil, err
 		}
-		dir = filepath.Join(base, "ytmusic-desktop")
+		dir = filepath.Join(base, defaultDirName)
+		legacyDir = filepath.Join(base, legacyDirName)
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
+	}
+	if useDefault {
+		if _, err := migrateLegacyProfile(legacyDir, dir); err != nil {
+			return nil, err
+		}
 	}
 	s := &Store{Dir: dir}
 	if err := s.recoverBackupRestore(); err != nil {

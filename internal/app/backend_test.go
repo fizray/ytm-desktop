@@ -241,4 +241,17 @@ func TestAPIRejectsCrossOriginAndKeepsSecretsPrivate(t *testing.T) {
 	if out.Code != 200 {
 		t.Fatal(out.Body.String())
 	}
+	// Non-image API routes must still require X-YTM-Client even on same-origin requests.
+	sameOriginStatus := httptest.NewRequest("GET", "/api/status", nil)
+	sameOriginStatus.Host = "wails.localhost"
+	sameOriginStatus.Header.Set("Sec-Fetch-Site", "same-origin")
+	sameOriginStatus.Header.Set("Referer", "http://wails.localhost/")
+	out = httptest.NewRecorder()
+	handler.ServeHTTP(out, sameOriginStatus)
+	if out.Code != http.StatusForbidden {
+		t.Fatalf("non-image route accepted without desktop header: %d", out.Code)
+	}
+	if !strings.HasPrefix(b.String(), "ytmd (") {
+		t.Fatalf("unexpected Backend.String() = %q", b.String())
+	}
 }

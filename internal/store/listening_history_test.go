@@ -92,11 +92,11 @@ func TestListeningHistorySessionUpsertAndValidatedRestore(t *testing.T) {
 func TestListeningHistoryRecordLeavesMemoryUnchangedWhenPersistenceFails(t *testing.T) {
 	root := t.TempDir()
 	block := filepath.Join(root, "parent-file")
-	if err := os.WriteFile(block, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	s, err := OpenListeningHistory(filepath.Join(block, "history.json"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(block, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	e := ListeningEvent{SessionID: "session", TrackID: "track", Title: "Song", Artist: "Artist", StartedAt: time.Now().UTC(), DurationSeconds: 9}

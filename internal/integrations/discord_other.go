@@ -5,6 +5,8 @@ package integrations
 import (
 	"context"
 	"errors"
+
+	"ytmusic-desktop/internal/model"
 )
 
 type DiscordStatus struct {
@@ -13,9 +15,13 @@ type DiscordStatus struct {
 	Error      string `json:"error,omitempty"`
 }
 type DiscordPresence struct {
-	ClientID, Choice string
-	Playing          bool
-	Quality          string
+	ClientID    string
+	Choice      string
+	Playing     bool
+	Track       model.Item
+	Position    float64
+	ShowButtons bool
+	Quality     string
 }
 type Discord struct{}
 
