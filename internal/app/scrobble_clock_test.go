@@ -18,6 +18,16 @@ func fixtureScrobbleTrack() model.Item {
 func tickBody(position int) string {
 	return fmt.Sprintf(`{"id":"session","position":%d,"playing":true}`, position)
 }
+func waitForPendingDrain(t *testing.T, pending func() int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for pending() > 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if n := pending(); n != 0 {
+		t.Fatalf("async scrobble flush did not drain before cleanup: pending=%d", n)
+	}
+}
 
 func TestListenBrainzEligibilityDoesNotConsumePausedListening(t *testing.T) {
 	b, err := New(t.TempDir())
@@ -72,6 +82,7 @@ func TestListenBrainzEligibilityDoesNotConsumePausedListening(t *testing.T) {
 	if len(events) != 1 || events[0].DurationSeconds != 90 {
 		t.Fatal("local listening lost paused-integration time", events)
 	}
+	waitForPendingDrain(t, func() int { return b.ListenBrainz.Status().Pending })
 }
 
 func TestListenBrainzCredentialAndShortDisableDoNotBackfill(t *testing.T) {
@@ -145,6 +156,7 @@ func TestListenBrainzCredentialAndShortDisableDoNotBackfill(t *testing.T) {
 			if !b.play.LBSubmitted || b.play.ListenBrainzClock.Seconds != 50 {
 				t.Fatal("eligible active listening did not submit", b.play)
 			}
+			waitForPendingDrain(t, func() int { return b.ListenBrainz.Status().Pending })
 		})
 	}
 }
@@ -194,4 +206,5 @@ func TestLastFMEligibilityKeepsPausedTimeLocal(t *testing.T) {
 	if !b.play.Submitted || b.play.LastFMClock.Seconds != 50 || b.play.Listened != 90 {
 		t.Fatal("Last.fm active clock differs", b.play)
 	}
+	waitForPendingDrain(t, func() int { return b.LastFM.Status().Pending })
 }

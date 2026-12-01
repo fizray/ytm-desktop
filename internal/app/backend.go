@@ -498,7 +498,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		if b.NativeMedia != nil {
 			mediaStatus = b.NativeMedia.Status()
 		}
-		jsonOut(w, map[string]any{"nativeMedia": mediaStatus, "google": map[string]any{"connected": s.Cookies != "" && !b.Music.Expired(), "expired": b.Music.Expired(), "name": s.Name}, "lastfm": b.LastFM.Status(), "history": b.History.Status(), "version": "0.1.0"})
+		jsonOut(w, map[string]any{"nativeMedia": mediaStatus, "autoMetered": b.AutoMetered(), "google": map[string]any{"connected": s.Cookies != "" && !b.Music.Expired(), "expired": b.Music.Expired(), "name": s.Name}, "lastfm": b.LastFM.Status(), "history": b.History.Status(), "version": "0.1.0"})
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		s, e := b.Store.State()
@@ -1017,6 +1017,9 @@ func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json
 	}
 	if _, ok := raw["artworkMetered"]; !ok {
 		v.ArtworkMetered = previous.ArtworkMetered
+	}
+	if _, ok := raw["artworkMeteredMode"]; !ok {
+		v.ArtworkMeteredMode = previous.ArtworkMeteredMode
 	}
 	if _, ok := raw["appleMusicStorefront"]; !ok {
 		v.AppleMusicStorefront = previous.AppleMusicStorefront
