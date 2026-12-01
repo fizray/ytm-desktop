@@ -1,41 +1,121 @@
+param([string]$BinaryPath = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $qaDirectory = Join-Path $projectRoot ('artifacts/install-qa-' + [Guid]::NewGuid().ToString('N'))
-$source = Join-Path $projectRoot 'build/bin/ytmusic-desktop-native-media.exe'
-if (Get-NetTCPConnection -State Listen -LocalPort 34115 -ErrorAction SilentlyContinue) { throw 'QA port 34115 is already in use' }
+$source = if ($BinaryPath) { [IO.Path]::GetFullPath($BinaryPath) } else { Join-Path $projectRoot 'build/bin/ytmd.exe' }
+
+if (-not (Test-Path -LiteralPath $source)) {
+    throw "Source binary not found: $source"
+}
+if (Get-NetTCPConnection -State Listen -LocalPort 34115 -ErrorAction SilentlyContinue) {
+    throw 'QA port 34115 is already in use'
+}
+
 New-Item -ItemType Directory -Path (Join-Path $qaDirectory 'profile') -Force | Out-Null
 $sentinel = Join-Path $qaDirectory 'profile/preserved.txt'
 Set-Content -LiteralPath $sentinel -Value 'Keep application data'
+
 $childProcess = $null
 try {
-    & "$PSScriptRoot/install.ps1" -BinaryPath $source -QaRoot $qaDirectory
-    $installed = Join-Path $qaDirectory 'Programs/ytmusic-desktop/ytmusic-desktop.exe'
-    $shortcutPath = Join-Path $qaDirectory 'StartMenu/YouTube Music Desktop.lnk'
-    if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $source).Hash) { throw 'Installed binary differs' }
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
-    if ($shortcut.TargetPath -ne $installed) { throw 'Shortcut points elsewhere' }
-    foreach ($relative in @('THIRD_PARTY_NOTICES.md','licenses/JAMC-APACHE-2.0.txt')) {
-        $notice=Join-Path (Split-Path $installed) $relative
-        if ((Get-FileHash -LiteralPath $notice).Hash -ne (Get-FileHash -LiteralPath (Join-Path $projectRoot $relative)).Hash) {throw 'License notice differs'}
+    # Guardrail check: -QaRoot outside project artifacts must be rejected by install and uninstall.
+    $outsideQa = Join-Path ([IO.Path]::GetTempPath()) 'ytmd-qa-outside'
+    $qaRootRejected = $false
+    try {
+        & "$PSScriptRoot/install.ps1" -BinaryPath $source -QaRoot $outsideQa
+    } catch {
+        if ($_.Exception.Message -like '*QA root must be inside project artifacts*') {
+            $qaRootRejected = $true
+        } else {
+            throw
+        }
     }
+    if (-not $qaRootRejected) { throw 'install.ps1 QA root safety check failed to reject outside path' }
+
+    $uninstallQaRejected = $false
+    try {
+        & "$PSScriptRoot/uninstall.ps1" -QaRoot $outsideQa
+    } catch {
+        if ($_.Exception.Message -like '*QA root must be inside project artifacts*') {
+            $uninstallQaRejected = $true
+        } else {
+            throw
+        }
+    }
+    if (-not $uninstallQaRejected) { throw 'uninstall.ps1 QA root safety check failed to reject outside path' }
+
+    & "$PSScriptRoot/install.ps1" -BinaryPath $source -QaRoot $qaDirectory
+    $installed = Join-Path $qaDirectory 'ytmd/ytmd.exe'
+    $shortcutPath = Join-Path $qaDirectory 'StartMenu/ytmd.lnk'
+    if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+        throw 'Installed binary differs'
+    }
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+    if ($shortcut.TargetPath -ne $installed) {
+        throw 'Shortcut points elsewhere'
+    }
+
+    $expectedNotices = @('THIRD_PARTY_NOTICES.md')
+    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'licenses') -File | ForEach-Object {
+        $expectedNotices += ('licenses/' + $_.Name)
+    }
+    foreach ($relative in $expectedNotices) {
+        $notice = Join-Path (Split-Path $installed) $relative
+        if (-not (Test-Path -LiteralPath $notice)) { throw "Missing license notice: $relative" }
+        if ((Get-FileHash -LiteralPath $notice).Hash -ne (Get-FileHash -LiteralPath (Join-Path $projectRoot $relative)).Hash) {
+            throw "License notice differs: $relative"
+        }
+    }
+
     # Exercise updating the same installation as well as launching the installed copy.
     & "$PSScriptRoot/install.ps1" -BinaryPath $source -QaRoot $qaDirectory
-    $childProcess = Start-Process -FilePath $installed -ArgumentList @('--serve','--data-dir',('"' + (Join-Path $qaDirectory 'profile') + '"')) -WindowStyle Hidden -PassThru
+    $childProcess = Start-Process -FilePath $installed -ArgumentList @('--serve', '--data-dir', ('"' + (Join-Path $qaDirectory 'profile') + '"')) -WindowStyle Hidden -PassThru
     $status = $null
-    for ($attempt=0; $attempt -lt 40; $attempt++) {
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
         if ($childProcess.HasExited) { throw 'Installed application exited early' }
-        try { $status = Invoke-RestMethod 'http://127.0.0.1:34115/api/status' -Headers @{'X-YTM-Client'='desktop'}; break } catch { Start-Sleep -Milliseconds 250 }
+        try {
+            $status = Invoke-RestMethod 'http://127.0.0.1:34115/api/status' -Headers @{ 'X-YTM-Client' = 'desktop' }
+            break
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
     }
-    if (-not $status -or $status.google.connected -or $status.lastfm.connected) { throw 'Isolated installed application status invalid' }
+    if (-not $status -or $status.google.connected -or $status.lastfm.connected) {
+        throw 'Isolated installed application status invalid'
+    }
     Stop-Process -Id $childProcess.Id
     $childProcess.WaitForExit()
+
     & "$PSScriptRoot/uninstall.ps1" -QaRoot $qaDirectory
-    if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $shortcutPath)) { throw 'Uninstall left application files' }
-    if ((Get-Content -Raw -LiteralPath $sentinel).Trim() -ne 'Keep application data') { throw 'Uninstall changed application data' }
+    if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $shortcutPath)) {
+        throw 'Uninstall left application files'
+    }
+    foreach ($relative in $expectedNotices) {
+        $notice = Join-Path (Split-Path $installed) $relative
+        if (Test-Path -LiteralPath $notice) { throw "Uninstall left license notice: $relative" }
+    }
+    if ((Get-Content -Raw -LiteralPath $sentinel).Trim() -ne 'Keep application data') {
+        throw 'Uninstall changed application data'
+    }
+
     & "$PSScriptRoot/uninstall.ps1" -QaRoot $qaDirectory
-    $result = @{passed=$true;qaRoot=$qaDirectory;install=$true;update=$true;shortcut=$true;installedAppStatus=$true;uninstall=$true;repeatUninstall=$true;dataPreserved=$true}
+
+    $result = @{
+        passed = $true
+        qaRoot = $qaDirectory
+        qaRootGuard = $qaRootRejected
+        install = $true
+        update = $true
+        shortcut = $true
+        noticesVerified = $expectedNotices.Count
+        installedAppStatus = $true
+        uninstall = $true
+        repeatUninstall = $true
+        dataPreserved = $true
+    }
     $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $projectRoot 'artifacts/install-smoke.json')
     $result | ConvertTo-Json
 } finally {
-    if ($childProcess -and -not $childProcess.HasExited) { Stop-Process -Id $childProcess.Id }
+    if ($childProcess -and -not $childProcess.HasExited) {
+        Stop-Process -Id $childProcess.Id
+    }
 }

@@ -1,0 +1,106 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, Test, and Package (windows-amd64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build frontend assets
+        working-directory: frontend
+        run: npm run build
+
+      - name: Run Go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Build Windows GUI binary (ytmd.exe)
+        run: .\scripts\build.ps1 -SkipInstall -SkipTests
+
+      - name: Run headless install/uninstall smoke test
+        run: .\scripts\test-install.ps1
+
+      - name: Package portable ytmd-windows-amd64.zip
+        run: |
+          $stageDir = Join-Path $PWD 'artifacts/portable/ytmd-windows-amd64'
+          $zipPath = Join-Path $PWD 'artifacts/ytmd-windows-amd64.zip'
+          if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+
+          New-Item -ItemType Directory -Path (Join-Path $stageDir 'licenses') -Force | Out-Null
+          Copy-Item -LiteralPath 'build/bin/ytmd.exe' -Destination (Join-Path $stageDir 'ytmd.exe') -Force
+          Copy-Item -LiteralPath 'scripts/install.ps1' -Destination (Join-Path $stageDir 'install.ps1') -Force
+          Copy-Item -LiteralPath 'scripts/uninstall.ps1' -Destination (Join-Path $stageDir 'uninstall.ps1') -Force
+          Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination (Join-Path $stageDir 'THIRD_PARTY_NOTICES.md') -Force
+          Get-ChildItem -LiteralPath 'licenses' -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir ('licenses/' + $_.Name)) -Force
+          }
+
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            Write-Output 'Portable zip entries:'
+            $entries | ForEach-Object { Write-Output "  $_" }
+            foreach ($required in @('ytmd.exe', 'install.ps1', 'uninstall.ps1', 'THIRD_PARTY_NOTICES.md')) {
+              if ($entries -notcontains $required) { throw "Missing required archive entry: $required" }
+            }
+            if (-not ($entries | Where-Object { $_ -like 'licenses/*' })) {
+              throw 'Missing licenses/ entries in archive'
+            }
+          } finally {
+            $archive.Dispose()
+          }
+          Get-Item -LiteralPath $zipPath | Select-Object FullName, Length
+
+      - name: Upload portable ytmd-windows-amd64.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ytmd-windows-amd64
+          path: artifacts/ytmd-windows-amd64.zip
+          compression-level: 0
+          if-no-files-found: error
