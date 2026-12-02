@@ -32,11 +32,12 @@ test('manual queue reorder survives reload and keeps active song paused', async 
     await page.getByRole('menuitem',{name:'Putar berikutnya',exact:true}).click();
     await expect.poll(()=>f.state.queue.slice(1,3).map((x:{id:string})=>x.id)).toEqual(['gapless___B','gapless___C']);
     await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
-    const queue=page.getByRole('complementary',{name:'Antrean pemutaran'});
+    const queue=page.locator('.full-player-screen');
     await queue.getByRole('button',{name:'Menu Gapless C'}).first().click();
     await page.getByRole('menuitem',{name:'Pindah ke atas',exact:true}).click();
     await expect.poll(()=>f.state.queue.slice(1,3).map((x:{id:string})=>x.id)).toEqual(['gapless___C','gapless___B']);
     await page.reload();
+    await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
     await expect(queue.locator('.queue-item').nth(1)).toContainText('Gapless C');
     await expect(queue.locator('.queue-item').nth(2)).toContainText('Gapless B');
     expect(await page.locator('audio[data-active="true"]').evaluate((a:HTMLAudioElement)=>a.paused)).toBe(true);

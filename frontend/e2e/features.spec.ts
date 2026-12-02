@@ -10,7 +10,7 @@ test('full and compact player layouts keep one audio session active',async({page
   await audio.evaluate(media=>{media.playbackRate=0.1});
   await expect(page.locator('.player-track strong')).toHaveText('Gapless A');
   await expect(page.locator('.full-player-stage')).toBeVisible();await page.screenshot({path:'../artifacts/full-player.png'});const settings=page.getByRole('button',{name:'Pengaturan'}).last();await settings.click();await page.getByRole('tab',{name:'Pemutaran'}).click();await page.getByRole('combobox',{name:'Mode player'}).click();await page.getByRole('option',{name:'Ringkas'}).click();await page.keyboard.press('Escape');
-  await expect(page.locator('.app-shell')).toHaveClass(/player-compact/);await page.getByRole('button',{name:'Buka antrean'}).click();await expect(page.locator('.compact-now-playing')).toBeVisible();await page.screenshot({path:'../artifacts/compact-player.png'});expect(f.starts).toHaveLength(1);await expect(page.locator('.player-track strong')).toHaveText('Gapless A');expect(await audio.evaluate(media=>media===document.querySelector('audio[data-active="true"]'))).toBe(true);
+  await expect(page.locator('.app-shell')).toHaveClass(/player-compact/);await expect(page.locator('.queue-panel')).toHaveCount(0);await page.getByRole('button',{name:'Buka antrean'}).click();await expect(page.locator('.full-player-stage')).toBeVisible();await expect(page.locator('.queue-item').first()).toBeVisible();await page.screenshot({path:'../artifacts/compact-player.png'});expect(f.starts).toHaveLength(1);await expect(page.locator('.player-track strong')).toHaveText('Gapless A');expect(await audio.evaluate(media=>media===document.querySelector('audio[data-active="true"]'))).toBe(true);
  }finally{await f.close()}
 });
 

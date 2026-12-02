@@ -9,7 +9,6 @@ import {
   setNativeAudioVolume,
   startNativeAudio,
 } from "./NativeAudio";
-import { LyricsPanel } from "./LyricsPanel";
 import { PlaylistEditor } from "./PlaylistEditor";
 import type { PlaylistAction } from "./PlaylistEditor";
 import { t } from "./i18n";
@@ -44,9 +43,8 @@ import { Sidebar, type NavView } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { CatalogContent } from "./components/CatalogContent";
 import { PlayerDock } from "./components/PlayerDock";
-import { InspectorDrawer, type InspectorTab } from "./components/InspectorDrawer";
 import { ZenFocusOverlay } from "./components/ZenFocusOverlay";
-import { FullPlayerView } from "./components/FullPlayerView";
+import { FullPlayerView, type FullPlayerTab } from "./components/FullPlayerView";
 import { TrackMenu } from "./components/TrackMenu";
 import { AudioTelemetry } from "./components/AudioTelemetry";
 import { GoogleLoginModal } from "./components/GoogleLoginModal";
@@ -110,10 +108,9 @@ export default function App() {
 
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
-  const [lyricsOpen, setLyricsOpen] = useState(false);
   const [replayOpen, setReplayOpen] = useState(false);
   const [zenOpen, setZenOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("queue");
+  const [fullPlayerTab, setFullPlayerTab] = useState<FullPlayerTab>("next");
   const [playlistAction, setPlaylistAction] = useState<PlaylistAction | null>(null);
   const [, setFullscreen] = useState(false);
   const [focusedFull, setFocusedFull] = useState(false);
@@ -582,8 +579,13 @@ export default function App() {
   }, [login, loginStarted]);
 
   function navigate(next: NavView) {
+    setFocusedFull(false);
     setBack((previous) => [...previous, view]);
     setView(next);
+  }
+  function openFullPlayer(tab?: FullPlayerTab) {
+    if (tab) setFullPlayerTab(tab);
+    setFocusedFull(true);
   }
   function persist() {
     if (!ready) return;
@@ -2210,7 +2212,7 @@ export default function App() {
   return (
     <div
       data-theme={features.theme}
-      className={`app-shell ${state.queueOpen ? "" : "queue-closed"} player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
+      className={`app-shell player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
     >
       {[0, 1].map((slot) => (
         <audio
@@ -2349,15 +2351,18 @@ export default function App() {
       />
 
       <Topbar
-        canBack={back.length > 0}
+        canBack={focusedFull || back.length > 0}
         search={search}
         suggestions={suggestions}
         searchHistory={searchHistory}
-        queueOpen={state.queueOpen}
         zenOpen={zenOpen}
         language={features.language}
         searchInputRef={searchInputRef}
         onBack={() => {
+          if (focusedFull) {
+            setFocusedFull(false);
+            return;
+          }
           const prev = back[back.length - 1];
           setBack((s) => s.slice(0, -1));
           if (prev) setView(prev);
@@ -2391,13 +2396,10 @@ export default function App() {
           setSuggestions([]);
         }}
         onReload={() => setReload((n) => n + 1)}
-        onToggleQueue={() =>
-          setState((s) => ({ ...s, queueOpen: !s.queueOpen }))
-        }
         onToggleZen={() => setZenOpen((prev) => !prev)}
       />
 
-      <main className="main-content">
+      <main className={`main-content ${focusedFull ? "is-full-player" : ""}`}>
         {!online && (
           <Alert
             tone="warning"
@@ -2419,20 +2421,43 @@ export default function App() {
           </Alert>
         )}
 
-        {current && features.playerMode === "full" && focusedFull ? (
+        {focusedFull ? (
           <FullPlayerView
-            item={
-              artworkResult?.albumArtworkUrl
-                ? { ...current, thumbnail: artworkResult.albumArtworkUrl }
-                : current
-            }
+            item={current}
+            artwork={artworkResult}
+            meteredBlocked={meteredBlocked}
             queue={state.queue}
             index={state.index}
-            seek={seekPlayback}
+            playing={playing}
+            preloadedID={preloadedID}
+            autoplay={state.autoplay}
+            activeTab={fullPlayerTab}
+            onTabChange={setFullPlayerTab}
+            stream={stream}
+            nativeMode={nativeMode}
+            nativeStatus={nativeStatus}
+            volume={state.volume}
+            buffering={buffering}
+            resolving={resolving}
+            readyState={audio.current?.readyState ?? 0}
+            bufferedSeconds={bufferedAheadSeconds()}
+            seek={commitSeek}
             onBack={() => setFocusedFull(false)}
             onPick={pickQueue}
+            onMoveQueue={(from, to) => setState((s) => moveQueue(s, from, to))}
+            onClearQueue={() => {
+              requestPlayback(false);
+              audio.current?.pause();
+              setState((s) => ({ ...s, queue: [], index: -1, position: 0 }));
+              syncClockPosition(0);
+            }}
+            onToggleAutoplay={(checked) =>
+              setState((s) => ({ ...s, autoplay: checked }))
+            }
+            onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
             onFullscreen={toggleFullscreen}
             onOpenZen={() => setZenOpen(true)}
+            renderTrackMenu={renderTrackMenu}
             reduceMotion={features.reduceMotion}
             language={features.language}
           />
@@ -2540,45 +2565,6 @@ export default function App() {
         )}
       </main>
 
-      <InspectorDrawer
-        open={state.queueOpen}
-        activeTab={inspectorTab}
-        onTabChange={setInspectorTab}
-        playerMode={features.playerMode}
-        queue={state.queue}
-        currentIndex={state.index}
-        current={current}
-        playing={playing}
-        preloadedID={preloadedID}
-        autoplay={state.autoplay}
-        stream={stream}
-        nativeMode={nativeMode}
-        nativeStatus={nativeStatus}
-        volume={state.volume}
-        buffering={buffering}
-        resolving={resolving}
-        readyState={audio.current?.readyState ?? 0}
-        bufferedSeconds={bufferedAheadSeconds()}
-        reduceMotion={features.reduceMotion}
-        language={features.language}
-        onClose={() => setState((s) => ({ ...s, queueOpen: false }))}
-        onPickQueue={pickQueue}
-        onMoveQueue={(from, to) => setState((s) => moveQueue(s, from, to))}
-        onClearQueue={() => {
-          requestPlayback(false);
-          audio.current?.pause();
-          setState((s) => ({ ...s, queue: [], index: -1, position: 0 }));
-          syncClockPosition(0);
-        }}
-        onToggleAutoplay={(checked) =>
-          setState((s) => ({ ...s, autoplay: checked }))
-        }
-        onOpenLyricsModal={() => setLyricsOpen(true)}
-        onSeek={commitSeek}
-        onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
-        renderTrackMenu={renderTrackMenu}
-      />
-
       <PlayerDock
         current={current}
         artworkUrl={artworkResult?.albumArtworkUrl}
@@ -2595,11 +2581,14 @@ export default function App() {
         volume={state.volume}
         nativeMode={nativeMode}
         nativeStatus={nativeStatus}
-        lyricsOpen={lyricsOpen}
+        playerOpen={focusedFull}
+        activePlayerTab={fullPlayerTab}
         infoOpen={info}
         zenOpen={zenOpen}
         playError={playError}
         language={features.language}
+        onOpenPlayer={() => setFocusedFull((open) => !open)}
+        onOpenQueue={() => openFullPlayer("next")}
         onLike={() => {
           if (current) void like(current);
         }}
@@ -2627,7 +2616,7 @@ export default function App() {
         onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
         onStop={stopPlayback}
         onFullscreen={toggleFullscreen}
-        onOpenLyrics={() => setLyricsOpen(true)}
+        onOpenLyrics={() => openFullPlayer("lyrics")}
         onOpenInfo={() => setInfo(true)}
         onOpenZen={() => setZenOpen(true)}
         onVolumeChange={(v) => setState((s) => ({ ...s, volume: v }))}
@@ -2668,20 +2657,6 @@ export default function App() {
         }}
         onSeek={commitSeek}
       />
-
-      <Dialog
-        open={lyricsOpen}
-        onClose={() => setLyricsOpen(false)}
-        title={current?.title || t(features.language, "lyrics")}
-        size="lg"
-      >
-        <LyricsPanel
-          item={current}
-          seek={commitSeek}
-          reduceMotion={features.reduceMotion}
-          language={features.language}
-        />
-      </Dialog>
 
       {playlistAction && canEditAccount && (
         <PlaylistEditor

@@ -23,15 +23,17 @@ describe("Editorial Swiss Zen WCAG AA Contrast & Anti-Slop Guarantees", () => {
     });
   }
 
-  it("enforces Glass Dose Cap: backdrop-filter blur appears ONLY on the Floating Island Dock", () => {
+  it("enforces Glass Dose Cap: backdrop-filter blur appears ONLY on the full-width flush bottom player bar", () => {
     const styleCss = fs.readFileSync(path.resolve(__dirname, "../style.css"), "utf-8");
     const uiCss = fs.readFileSync(path.resolve(__dirname, "./ui.css"), "utf-8");
 
     expect(uiCss).not.toContain("backdrop-filter");
     const blurMatches = styleCss.match(/backdrop-filter\s*:\s*blur\(/g) || [];
-    // Standard + -webkit- prefix on the single floating dock rule
+    // Standard + -webkit- prefix on the single flush bottom player bar rule
     expect(blurMatches.length).toBeLessThanOrEqual(2);
     expect(styleCss).toContain("backdrop-filter: blur(16px)");
+    expect(styleCss).not.toContain(".queue-panel");
+    expect(styleCss).not.toContain(".editorial-dock");
   });
 
   it("has zero @mantine imports remaining across frontend/src", () => {

@@ -38,7 +38,7 @@ test('playlist moves preserve duplicate occurrences and require a known successo
   expect(moves[1]).toEqual({playlistId:'VLPLfixture',setVideoId:'set-two',beforeSetVideoId:'set-three'});
   expect(moves[2]).toEqual({playlistId:'VLPLfixture',setVideoId:'set-three',beforeSetVideoId:''});
   await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
-  await page.getByRole('complementary',{name:'Antrean pemutaran',exact:true}).getByRole('button',{name:'Menu First occurrence',exact:true}).click();
+  await page.locator('.full-player-screen').getByRole('button',{name:'Menu First occurrence',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'Pindah ke atas di playlist',exact:true})).toHaveCount(0);
   await expect(page.getByRole('menuitem',{name:'Pindah ke atas',exact:true})).toBeVisible();
   expect(fixture.starts).toHaveLength(0);

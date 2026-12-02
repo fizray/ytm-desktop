@@ -89,7 +89,7 @@ export function EditorialHero({
         <button
           type="button"
           className="editorial-hero-fab"
-          aria-label={playing ? t(language, "pause") : t(language, "play")}
+          aria-label={`${playing ? t(language, "pause") : t(language, "play")} ${item.title}`}
           onClick={onPlayToggle}
         >
           {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
@@ -111,6 +111,7 @@ export function EditorialHero({
           <Button
             variant="primary"
             size="sm"
+            aria-label={`${playing ? t(language, "pause") : t(language, "play")} ${item.title}`}
             leftSection={playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
             onClick={onPlayToggle}
           >

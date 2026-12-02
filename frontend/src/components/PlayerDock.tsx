@@ -3,6 +3,7 @@ import {
   ExternalLink,
   Heart,
   Info,
+  ListMusic,
   Maximize2,
   Music2,
   Pause,
@@ -24,6 +25,7 @@ import { Button, IconButton, Slider, Spinner, Switch } from "../ui";
 import { time } from "../queue";
 import { t } from "../i18n";
 import { usePlaybackPosition } from "../state/playbackClock";
+import type { FullPlayerTab } from "./FullPlayerView";
 import type { Item, NativeAudioStatus } from "../types";
 
 function NativePositionStatus({
@@ -57,11 +59,14 @@ export type PlayerDockProps = {
   volume: number;
   nativeMode: boolean;
   nativeStatus: NativeAudioStatus | null;
-  lyricsOpen: boolean;
+  playerOpen: boolean;
+  activePlayerTab: FullPlayerTab;
   infoOpen: boolean;
   zenOpen: boolean;
   playError: string;
   language: string;
+  onOpenPlayer: () => void;
+  onOpenQueue: () => void;
   onLike: () => void;
   onToggleShuffle: () => void;
   onPrevious: () => void;
@@ -98,11 +103,14 @@ export function PlayerDock({
   volume,
   nativeMode,
   nativeStatus,
-  lyricsOpen,
+  playerOpen,
+  activePlayerTab,
   infoOpen,
   zenOpen,
   playError,
   language,
+  onOpenPlayer,
+  onOpenQueue,
   onLike,
   onToggleShuffle,
   onPrevious,
@@ -123,7 +131,7 @@ export function PlayerDock({
   onDismissError,
 }: PlayerDockProps) {
   return (
-    <footer className="player-bar editorial-dock" aria-label="Media dock">
+    <footer className="player-bar" aria-label="Media dock">
       {playError && (
         <div className="playback-error" role="alert">
           <AlertCircle size={15} />
@@ -142,11 +150,18 @@ export function PlayerDock({
       )}
 
       <div className="player-track">
-        <Cover item={current} srcOverride={artworkUrl} size={46} />
-        <div className="player-track-copy">
-          <strong>{current?.title || "Pilih lagu pertamamu"}</strong>
-          <small>{current?.artist || "ytmd · siap memutar"}</small>
-        </div>
+        <button
+          type="button"
+          className="player-track-trigger"
+          title={language === "en" ? "Open full player" : "Buka pemutar penuh"}
+          onClick={onOpenPlayer}
+        >
+          <Cover item={current} srcOverride={artworkUrl} size={48} />
+          <div className="player-track-copy">
+            <strong>{current?.title || "Pilih lagu pertamamu"}</strong>
+            <small>{current?.artist || "ytmd · siap memutar"}</small>
+          </div>
+        </button>
         <IconButton
           label={currentLiked ? "Hapus like" : "Sukai lagu"}
           disabled={!current || !canLike}
@@ -249,7 +264,18 @@ export function PlayerDock({
         <IconButton label="Fullscreen" onClick={onFullscreen}>
           <ExternalLink size={16} />
         </IconButton>
-        <IconButton label="Lirik" active={lyricsOpen} onClick={onOpenLyrics}>
+        <IconButton
+          label="Buka antrean"
+          active={playerOpen && activePlayerTab === "next"}
+          onClick={onOpenQueue}
+        >
+          <ListMusic size={16} />
+        </IconButton>
+        <IconButton
+          label="Lirik"
+          active={playerOpen && activePlayerTab === "lyrics"}
+          onClick={onOpenLyrics}
+        >
           <Music2 size={16} />
         </IconButton>
         <IconButton

@@ -60,7 +60,6 @@ test("custom workspace uses real search and keeps queue paused across reload", a
   await page
     .getByRole("menuitem", { name: "Tambahkan ke antrean", exact: true })
     .click();
-  await expect(page.locator(".queue-item")).toHaveCount(1);
   await expect(
     page.getByRole("button", { name: "Putar", exact: true }),
   ).toBeEnabled();
@@ -73,27 +72,22 @@ test("custom workspace uses real search and keeps queue paused across reload", a
     })
     .toBe(1);
   await page.reload();
+  await page.getByRole("button", { name: "Buka antrean", exact: true }).click();
   await expect(page.locator(".queue-item")).toHaveCount(1);
   expect(
     await page
       .locator('audio[data-active="true"]')
       .evaluate((a: HTMLAudioElement) => a.paused && !a.getAttribute("src")),
   ).toBe(true);
+  await page.getByRole("button", { name: "Kembali ke jelajah" }).click();
   await expect(page.locator(".music-card").first()).toBeVisible({
     timeout: 30000,
   });
   await page.screenshot({ path: "../artifacts/workspace-desktop.png" });
-  await page
-    .getByRole("button", { name: "Tutup antrean", exact: true })
-    .first()
-    .click();
-  await expect(
-    page.getByRole("complementary", { name: "Antrean pemutaran" }),
-  ).toHaveCount(0);
+  await expect(page.locator(".queue-panel")).toHaveCount(0);
   await page.getByRole("button", { name: "Buka antrean", exact: true }).click();
-  await expect(
-    page.getByRole("complementary", { name: "Antrean pemutaran" }),
-  ).toBeVisible();
+  await expect(page.locator(".full-player-screen")).toBeVisible();
+  await page.getByRole("button", { name: "Kembali ke jelajah" }).click();
   await page.setViewportSize({ width: 900, height: 700 });
   await page.screenshot({ path: "../artifacts/workspace-narrow.png" });
   expect(

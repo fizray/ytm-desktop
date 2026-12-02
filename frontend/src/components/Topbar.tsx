@@ -1,7 +1,6 @@
 import React from "react";
 import {
   ChevronLeft,
-  ListMusic,
   Maximize2,
   RefreshCw,
   Search,
@@ -16,7 +15,6 @@ export type TopbarProps = {
   search: string;
   suggestions: string[];
   searchHistory: string[];
-  queueOpen: boolean;
   zenOpen: boolean;
   language: string;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
@@ -26,7 +24,6 @@ export type TopbarProps = {
   onClearSearch: () => void;
   onSelectSuggestion: (query: string) => void;
   onReload: () => void;
-  onToggleQueue: () => void;
   onToggleZen: () => void;
 };
 
@@ -35,7 +32,6 @@ export function Topbar({
   search,
   suggestions,
   searchHistory,
-  queueOpen,
   zenOpen,
   language,
   searchInputRef,
@@ -45,7 +41,6 @@ export function Topbar({
   onClearSearch,
   onSelectSuggestion,
   onReload,
-  onToggleQueue,
   onToggleZen,
 }: TopbarProps) {
   const combinedSuggestions = [
@@ -123,14 +118,6 @@ export function Topbar({
 
         <IconButton label="Muat ulang" onClick={onReload}>
           <RefreshCw size={16} />
-        </IconButton>
-
-        <IconButton
-          label={queueOpen ? "Tutup antrean" : "Buka antrean"}
-          active={queueOpen}
-          onClick={onToggleQueue}
-        >
-          <ListMusic size={18} />
         </IconButton>
       </div>
     </header>
