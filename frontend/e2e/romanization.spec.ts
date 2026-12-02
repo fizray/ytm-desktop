@@ -18,7 +18,7 @@ for(const stale of [false,true])test(stale?'romanization discards replies after 
   await page.getByRole('button',{name:'Putar',exact:true}).click();
   await expect.poll(()=>fixture.starts.length).toBe(1);
   await page.getByRole('button',{name:'Pause',exact:true}).click();
-  await page.getByRole('button',{name:'Lirik',exact:true}).click();
+  await page.getByRole('tab',{name:'Lirik',exact:true}).click();
   await expect(page.getByRole('button',{name:'안녕하세요',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Pengaturan romanisasi',exact:true}).click();
   await page.getByLabel('API key romanisasi',{exact:true}).fill('fixture-private-key');

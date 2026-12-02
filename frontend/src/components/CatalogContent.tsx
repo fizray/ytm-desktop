@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { Cover } from "./Cover";
 import { EditorialHero } from "./EditorialHero";
+import { AccountPins } from "../AccountPins";
 import { ShelfCarousel } from "../ShelfCarousel";
 import { Button, SegmentedControl, Select, Spinner, Tabs, TabsList, Tab } from "../ui";
 import { time } from "../queue";
@@ -39,6 +40,8 @@ export type CatalogContentProps = {
   nativeMode: boolean;
   meteredBlocked: boolean;
   canEditAccount: boolean;
+  accountSwitching: boolean;
+  accountGeneration: number;
   busy: string;
   libraryTab: string;
   sortBy: string;
@@ -47,7 +50,6 @@ export type CatalogContentProps = {
   onBrowseShelf: (shelf: Shelf) => void;
   onTogglePlay: () => void;
   onLikeCurrent: () => void;
-  onOpenZen: () => void;
   onOpenLogin: () => void;
   onReload: () => void;
   onLoadMore: () => void;
@@ -74,6 +76,8 @@ export function CatalogContent({
   nativeMode,
   meteredBlocked,
   canEditAccount,
+  accountSwitching,
+  accountGeneration,
   busy,
   libraryTab,
   sortBy,
@@ -82,7 +86,6 @@ export function CatalogContent({
   onBrowseShelf,
   onTogglePlay,
   onLikeCurrent,
-  onOpenZen,
   onOpenLogin,
   onReload,
   onLoadMore,
@@ -365,7 +368,6 @@ export function CatalogContent({
             }
           }}
           onLike={onLikeCurrent}
-          onOpenZen={onOpenZen}
         />
       )}
 
@@ -407,14 +409,21 @@ export function CatalogContent({
       )}
 
       {view.type === "library" && (
-        <Tabs value={libraryTab} onChange={onLibraryTab} className="library-tabs">
-          <TabsList>
-            <Tab value="playlists">Playlist</Tab>
-            <Tab value="songs">Lagu disukai</Tab>
-            <Tab value="albums">Album</Tab>
-            <Tab value="artists">Artis</Tab>
-          </TabsList>
-        </Tabs>
+        <>
+          <AccountPins
+            enabled={!!status?.google.connected && !accountSwitching}
+            accountIdentity={`${status?.google.name || ""}:${accountGeneration}`}
+            play={(item, context) => onBegin(item, context)}
+          />
+          <Tabs value={libraryTab} onChange={onLibraryTab} className="library-tabs">
+            <TabsList>
+              <Tab value="playlists">Playlist</Tab>
+              <Tab value="songs">Lagu disukai</Tab>
+              <Tab value="albums">Album</Tab>
+              <Tab value="artists">Artis</Tab>
+            </TabsList>
+          </Tabs>
+        </>
       )}
 
       {loading ? (

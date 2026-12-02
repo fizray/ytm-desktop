@@ -50,15 +50,15 @@ for(const width of [1440,900]){
     const last=shelf.locator('.music-card').last();
     await last.getByRole('button',{name:'Menu Lagu 20',exact:true}).click();
     await page.getByRole('menuitem',{name:'Tambahkan ke antrean',exact:true}).click();
-    await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
+    await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();
     await expect(page.locator('.queue-item')).toHaveCount(1);
-    await page.getByRole('button',{name:'Kembali ke jelajah',exact:true}).click();
+    await page.getByRole('button',{name:'Tutup pemutar penuh',exact:true}).click();
     await last.getByRole('button',{name:'Putar Lagu 20',exact:true}).click();
     await expect(page.locator('.player-track strong')).toHaveText('Lagu 20');
     await expect(page.locator('.full-player-stage')).toBeVisible();
     await expect(page.locator('.queue-item')).toHaveCount(20);
     await expect.poll(()=>page.locator('audio[data-active="true"]').evaluate((a:HTMLAudioElement)=>a.currentTime)).toBeGreaterThan(.1);
-    await page.getByRole('button',{name:'Kembali ke jelajah',exact:true}).click();
+    await page.getByRole('button',{name:'Tutup pemutar penuh',exact:true}).click();
     await expect(shelf).toBeVisible();
     await expect(page.locator('.queue-panel')).toHaveCount(0);
     await row.focus();await page.keyboard.press('Home');await expect(left).toBeDisabled();

@@ -13,7 +13,8 @@ test('translation sends the imported lyric document rather than provider text',a
  await page.route('**/api/lyrics/translate',route=>{source=route.request().postDataJSON().source;return route.fulfill({json:{translationLines:[{start:5000000000,text:'Teks impor'}]}})});
  try{
   await page.goto('/');
-  await page.getByRole('button',{name:'Lirik',exact:true}).click();
+  await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();
+  await page.getByRole('tab',{name:'Lirik',exact:true}).click();
   await expect(page.getByRole('button',{name:'Wrong provider text',exact:true})).toBeVisible();
   await page.getByLabel('Impor lirik lokal').setInputFiles({name:'lyrics.lrc',mimeType:'text/plain',buffer:Buffer.from('[00:05.00]Imported text')});
   await expect(page.getByRole('button',{name:'Imported',exact:true})).toBeVisible();
@@ -34,7 +35,8 @@ test('translation can follow app language without resubmitting a key',async({pag
   try{
     const open=async()=>{
       await page.goto('/');
-      await page.getByRole('button',{name:'Lirik',exact:true}).click();
+      await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();
+      await page.getByRole('tab',{name:'Lirik',exact:true}).click();
       await expect(page.getByText('Fixture lyrics',{exact:true})).toBeVisible();
       await page.getByRole('button',{name:'Pengaturan terjemahan',exact:true}).click();
     };
@@ -69,7 +71,7 @@ test('changing provider discards a pending lyric import', async ({page}) => {
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(()=>fixture.starts.length).toBe(1);
     await page.getByRole('button',{name:'Pause',exact:true}).click();
-    await page.getByRole('button',{name:'Lirik',exact:true}).click();
+    await page.getByRole('tab',{name:'Lirik',exact:true}).click();
     await expect(page.getByRole('button',{name:'Current provider lyrics',exact:true})).toBeVisible();
     await page.getByLabel('Impor lirik lokal').setInputFiles({name:'held.lrc',mimeType:'text/plain',buffer:Buffer.from('[00:00.00]Obsolete imported lyrics')});
     await expect.poll(()=>requested).toBe(true);
@@ -94,7 +96,7 @@ test('plain lyric translation can be hidden and shown without another request', 
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(()=>fixture.starts.length).toBe(1);
     await page.getByRole('button',{name:'Pause',exact:true}).click();
-    await page.getByRole('button',{name:'Lirik',exact:true}).click();
+    await page.getByRole('tab',{name:'Lirik',exact:true}).click();
     await expect(page.getByText('Original plain lyric',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Terjemahkan',exact:true}).click();
     await expect(page.getByText('Terjemahan baris pertama',{exact:true})).toBeVisible();
@@ -127,7 +129,7 @@ for (const action of ['provider','import']) test(`changing lyrics by ${action} d
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(() => fixture.starts.length).toBe(1);
     await page.getByRole('button',{name:'Pause',exact:true}).click();
-    await page.getByRole('button',{name:'Lirik',exact:true}).click();
+    await page.getByRole('tab',{name:'Lirik',exact:true}).click();
     await expect(page.getByRole('button',{name:'Initial lyrics',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Terjemahkan',exact:true}).click();
     await expect.poll(() => requested).toBe(true);

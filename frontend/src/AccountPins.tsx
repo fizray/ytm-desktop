@@ -110,18 +110,20 @@ export function AccountPins({ enabled, accountIdentity, play }: Props) {
       ) : pins?.known && pins.items.length === 0 ? (
         <p className="pin-meta">Belum ada lagu yang disematkan.</p>
       ) : (
-        pins?.items.map((item) => (
-          <button
-            className="listen-again-pin"
-            type="button"
-            key={item.id}
-            aria-label={`Putar pin: ${item.title}`}
-            onClick={() => play(item, pins.items)}
-          >
-            <strong>{item.title}</strong>
-            <small>{item.artist}</small>
-          </button>
-        ))
+        <div className="listen-again-grid">
+          {pins?.items.map((item) => (
+            <button
+              className="listen-again-pin"
+              type="button"
+              key={item.id}
+              aria-label={`Putar pin: ${item.title}`}
+              onClick={() => play(item, pins.items)}
+            >
+              <strong>{item.title}</strong>
+              <small>{item.artist}</small>
+            </button>
+          ))}
+        </div>
       )}
       {pins?.continuation && (
         <Button

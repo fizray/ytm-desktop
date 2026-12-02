@@ -56,7 +56,7 @@ test('replacing upcoming music discards stale appended audio',async({page})=>{
   const f=await gaplessFixture(page);
   try{
     await page.goto('/');await page.getByRole('button',{name:'Putar',exact:true}).click();
-    await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
+    await expect(page.locator('.full-player-screen')).toBeVisible();
     await expect(page.getByText(/Siap diputar/)).toBeVisible();
     await page.getByRole('button',{name:'Menu Gapless B'}).last().click();
     await page.getByRole('menuitem',{name:'Hapus dari antrean',exact:true}).click();

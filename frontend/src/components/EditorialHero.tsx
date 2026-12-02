@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Disc3, Heart, Maximize2, Pause, Play } from "lucide-react";
+import { Disc3, Heart, Pause, Play } from "lucide-react";
 import { Cover } from "./Cover";
 import { parseCodec } from "./AudioTelemetry";
 import { Button, IconButton } from "../ui";
@@ -19,7 +19,6 @@ export type EditorialHeroProps = {
   language: string;
   onPlayToggle: () => void;
   onLike: () => void;
-  onOpenZen: () => void;
 };
 
 export function EditorialHero({
@@ -35,7 +34,6 @@ export function EditorialHero({
   language,
   onPlayToggle,
   onLike,
-  onOpenZen,
 }: EditorialHeroProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const showMotion = Boolean(
@@ -116,14 +114,6 @@ export function EditorialHero({
             onClick={onPlayToggle}
           >
             {playing ? t(language, "pause") : t(language, "play")}
-          </Button>
-          <Button
-            variant="default"
-            size="sm"
-            leftSection={<Maximize2 size={15} />}
-            onClick={onOpenZen}
-          >
-            {t(language, "zenFocus")}
           </Button>
           <IconButton
             label={liked ? "Hapus like" : "Sukai lagu"}

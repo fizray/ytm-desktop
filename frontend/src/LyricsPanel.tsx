@@ -53,14 +53,12 @@ export function LyricsPanel({
   seek,
   reduceMotion = false,
   language = "id",
-  variant = "panel",
 }: {
   item?: Item;
   position?: number;
   seek: (seconds: number) => void;
   reduceMotion?: boolean;
   language?: string;
-  variant?: "panel" | "zen";
 }) {
   const clockPosition = usePlaybackPosition();
   const position = positionOverride !== undefined ? positionOverride : clockPosition;
@@ -357,7 +355,7 @@ export function LyricsPanel({
 
   return (
     <div
-      className={`lyrics-panel ${variant === "zen" ? "lyrics-panel--zen" : ""}`}
+      className="lyrics-panel"
       data-blur-inactive={prefs.blurInactive}
       data-reduce-motion={reduceMotion}
     >

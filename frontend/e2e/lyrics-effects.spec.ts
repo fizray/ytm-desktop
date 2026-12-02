@@ -9,7 +9,7 @@ test('lyric blur persists and app/system reduced motion removes blur and scale',
  await page.route('**/api/preferences',route=>route.fulfill({json:{version:1,reduceMotion}}));
  await page.route('**/api/lyrics/preferences',route=>{if(route.request().method()==='PUT')blur=route.request().postDataJSON().blurInactive;return route.fulfill({json:{providers:['lrclib'],disabled:{},preferWords:false,offsetSeconds:0,blurInactive:blur}})});
  await page.route('**/api/lyrics?**',route=>route.fulfill({json:{document:{provider:'fixture',plain:'',lines:[{start:0,text:'Active line'},{start:5000000000,text:'Inactive line'}]},statuses:[]}}));
- const open=async()=>{await page.goto('/');await page.getByRole('button',{name:'Lirik',exact:true}).click();await expect(page.getByRole('button',{name:'Inactive line',exact:true})).toBeVisible()};
+ const open=async()=>{await page.goto('/');await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();await page.getByRole('tab',{name:'Lirik',exact:true}).click();await expect(page.getByRole('button',{name:'Inactive line',exact:true})).toBeVisible()};
  const filter=()=>page.getByRole('button',{name:'Inactive line',exact:true}).evaluate(element=>getComputedStyle(element).filter);
  const scale=()=>page.getByRole('button',{name:'Active line',exact:true}).evaluate(element=>getComputedStyle(element).transform);
  try{

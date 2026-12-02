@@ -1,20 +1,25 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 test.use({ baseURL: "http://127.0.0.1:5173", viewport: { width: 1440, height: 940 } });
 
+const SILENCE_MP3_DATA_URL = `data:audio/mpeg;base64,${readFileSync(
+  new URL("./fixtures/silence.mp3", import.meta.url),
+).toString("base64")}`;
+
 const ARTIFACT_DIR =
   process.env.YTMD_SCREENSHOT_DIR ||
-  "/home/fizray/.gemini/antigravity/brain/05cfae14-3b41-46b4-9ea6-7968154dde0c";
+  "/home/fizray/.gemini/antigravity/brain/3c7365a8-4981-45c5-acca-52f9d1ee0c9e";
 
 function svgCover(bg: string, accent: string, label: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400">
-    <rect width="400" height="400" fill="${bg}"/>
-    <rect x="28" y="28" width="344" height="344" fill="none" stroke="${accent}" stroke-width="2" opacity="0.5"/>
-    <circle cx="200" cy="180" r="92" fill="${accent}" opacity="0.9"/>
-    <circle cx="200" cy="180" r="34" fill="${bg}"/>
-    <line x1="48" y1="322" x2="352" y2="322" stroke="#f4f5f7" stroke-width="2" opacity="0.7"/>
-    <text x="48" y="356" fill="#f4f5f7" font-family="sans-serif" font-size="22" font-weight="700" letter-spacing="3">${label}</text>
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="560" height="560" viewBox="0 0 560 560">
+    <rect width="560" height="560" fill="${bg}"/>
+    <rect x="36" y="36" width="488" height="488" fill="none" stroke="${accent}" stroke-width="2.5" opacity="0.55"/>
+    <circle cx="280" cy="250" r="128" fill="${accent}" opacity="0.92"/>
+    <circle cx="280" cy="250" r="46" fill="${bg}"/>
+    <line x1="68" y1="448" x2="492" y2="448" stroke="#f4f5f7" stroke-width="2" opacity="0.7"/>
+    <text x="68" y="492" fill="#f4f5f7" font-family="sans-serif" font-size="28" font-weight="700" letter-spacing="4">${label}</text>
   </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -25,7 +30,7 @@ const tracks = [
     title: "Klangfarbenstudie IV",
     artist: "Nils Frahm",
     album: "All Melody",
-    duration: 248,
+    duration: 287,
     kind: "song" as const,
     thumbnail: svgCover("#1c1d22", "#e07a5f", "EDITION 01"),
     year: 2024,
@@ -35,7 +40,7 @@ const tracks = [
     title: "Aqueous Transmission",
     artist: "Ryuichi Sakamoto",
     album: "12",
-    duration: 312,
+    duration: 181,
     kind: "song" as const,
     thumbnail: svgCover("#172026", "#3d8b7d", "EDITION 02"),
     year: 2023,
@@ -45,7 +50,7 @@ const tracks = [
     title: "Nocturne in Graphite",
     artist: "Hania Rani",
     album: "Ghosts",
-    duration: 274,
+    duration: 212,
     kind: "song" as const,
     thumbnail: svgCover("#231c1a", "#c98a4b", "EDITION 03"),
     year: 2025,
@@ -55,7 +60,7 @@ const tracks = [
     title: "Static Meridian",
     artist: "Floating Points",
     album: "Crush",
-    duration: 219,
+    duration: 178,
     kind: "song" as const,
     thumbnail: svgCover("#181c24", "#5c7fa3", "EDITION 04"),
     year: 2022,
@@ -64,7 +69,7 @@ const tracks = [
 
 async function installEditorialFixture(
   page: import("@playwright/test").Page,
-  opts?: { theme?: "dark" | "oled" | "light"; queueOpen?: boolean; language?: "en" | "id" },
+  opts?: { theme?: "dark" | "oled" | "light"; language?: "en" | "id" },
 ) {
   let theme = opts?.theme ?? "dark";
   let spotifyConnected = false;
@@ -90,7 +95,7 @@ async function installEditorialFixture(
           position: 18,
           volume: 0.78,
           autoplay: true,
-          queueOpen: opts?.queueOpen ?? false,
+          queueOpen: false,
           quality: "highest",
         },
       });
@@ -126,7 +131,7 @@ async function installEditorialFixture(
           theme,
           coverTint: true,
           language: opts?.language ?? "en",
-          playerMode: "compact",
+          playerMode: "full",
           reduceMotion: false,
           crossfadeSeconds: 0,
           audioCacheBytes: 512 * 1024 * 1024,
@@ -321,7 +326,22 @@ async function installEditorialFixture(
         },
       });
     }
-    if (pathname === "native-audio/status") {
+    if (pathname === "resolve") {
+      return route.fulfill({
+        json: {
+          url: SILENCE_MP3_DATA_URL,
+          mime: 'audio/mpeg',
+          bitrate: 160000,
+          sampleRate: "48000",
+          channels: 2,
+          duration: 287,
+        },
+      });
+    }
+    if (pathname === "playback/start") {
+      return route.fulfill({ json: { id: "ed-play-1" } });
+    }
+    if (pathname === "native-audio/start" || pathname === "native-audio/status" || pathname === "native-audio/volume") {
       return route.fulfill({
         json: {
           state: "playing",
@@ -331,7 +351,7 @@ async function installEditorialFixture(
           output: "PCM16 stereo 48000 Hz",
           resampled: true,
           position: 18,
-          duration: 248,
+          duration: 287,
           volume: 0.78,
           volumeMode: "software PCM gain",
           seekMode: "decode from relay start; discard to target",
@@ -339,6 +359,19 @@ async function installEditorialFixture(
           bitrate: 160000,
           sampleRate: "48000",
           channels: 2,
+        },
+      });
+    }
+    if (pathname === "native-audio/stop") {
+      return route.fulfill({
+        json: {
+          state: "stopped",
+          outputMode: "exclusive",
+          fallback: "shared-webview-available",
+          output: "PCM16 stereo 48000 Hz",
+          position: 18,
+          duration: 287,
+          volume: 0.78,
         },
       });
     }
@@ -356,49 +389,100 @@ async function installEditorialFixture(
   };
 }
 
-test("captures Full-Bleed Player, Home, and Zen screenshots and verifies layout, Glass Dose Cap, and themes", async ({ page }) => {
-  await installEditorialFixture(page, { theme: "dark", queueOpen: false, language: "en" });
+test("verifies YTM clean layout, minimized sidebar, auto Full View, simple bottom bar, and captures 5 screenshots", async ({ page }) => {
+  await installEditorialFixture(page, { theme: "dark", language: "en" });
+  await page.addInitScript(() => localStorage.removeItem("ytmusic.native-exclusive"));
   await page.goto("/");
 
+  // Initial paused restore stays on Home browse with minimized left rail
   await expect(page.locator(".editorial-hero-title")).toHaveText("Klangfarbenstudie IV");
   await expect(page.locator(".brand-name")).toHaveText("ytmd");
-  await expect(page.locator(".queue-panel")).toHaveCount(0);
+  await expect(page.locator(".full-player-screen")).toHaveCount(0);
 
-  // Verify Glass Dose Cap & full-width flush bottom bar (NO floating island, NO right sidebar)
-  const layoutAudit = await page.evaluate(() => {
+  // Verify Sidebar is minimized (72px) and has ONLY Home, Explore, Library, Replay
+  const sidebarAudit = await page.evaluate(() => {
+    const sidebar = document.querySelector(".sidebar")!;
+    const navButtons = [...sidebar.querySelectorAll(".nav-link")].map((b) =>
+      b.textContent?.trim(),
+    );
+    return {
+      width: Math.round(sidebar.getBoundingClientRect().width),
+      collapsed: sidebar.classList.contains("is-collapsed"),
+      navButtons,
+      hasCollection: !!sidebar.querySelector(".collection-link"),
+      hasListenAgain: !!sidebar.querySelector(".listen-again-sidebar"),
+    };
+  });
+  expect(sidebarAudit.width).toBe(72);
+  expect(sidebarAudit.collapsed).toBe(true);
+  expect(sidebarAudit.navButtons).toEqual(["Home", "Explore", "Library", "Replay"]);
+  expect(sidebarAudit.hasCollection).toBe(false);
+  expect(sidebarAudit.hasListenAgain).toBe(false);
+
+  // Verify ZERO Zen Focus buttons/shortcuts
+  await expect(page.getByRole("button", { name: /Zen/i })).toHaveCount(0);
+  await page.keyboard.press("KeyZ");
+  await expect(page.locator(".zen-overlay")).toHaveCount(0);
+
+  // Verify simple unbloated bottom bar + Glass Dose Cap = 1
+  const barAudit = await page.evaluate(() => {
     const bar = document.querySelector(".player-bar")!;
     const barRect = bar.getBoundingClientRect();
     const barStyle = getComputedStyle(bar);
-    const sidebarBlur = getComputedStyle(document.querySelector(".sidebar")!).backdropFilter;
-    const topbarBlur = getComputedStyle(document.querySelector(".topbar")!).backdropFilter;
+    const scrubberRect = document.querySelector(".player-edge-scrubber")!.getBoundingClientRect();
     return {
       dockBlur: barStyle.backdropFilter,
       borderRadius: barStyle.borderRadius,
       left: Math.round(barRect.left),
       width: Math.round(barRect.width),
+      height: Math.round(barRect.height),
       bottom: Math.round(barRect.bottom),
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
-      sidebarBlur,
-      topbarBlur,
+      scrubberWidth: Math.round(scrubberRect.width),
+      sidebarBlur: getComputedStyle(document.querySelector(".sidebar")!).backdropFilter,
+      topbarBlur: getComputedStyle(document.querySelector(".topbar")!).backdropFilter,
+      hasExclusiveSwitchInBar: !!bar.querySelector('[role="switch"]'),
     };
   });
-  expect(layoutAudit.dockBlur).toContain("blur(16px)");
-  expect(layoutAudit.borderRadius).toBe("0px");
-  expect(layoutAudit.left).toBe(0);
-  expect(layoutAudit.width).toBe(layoutAudit.innerWidth);
-  expect(layoutAudit.bottom).toBe(layoutAudit.innerHeight);
-  expect(layoutAudit.sidebarBlur).toBe("none");
-  expect(layoutAudit.topbarBlur).toBe("none");
+  expect(barAudit.dockBlur).toContain("blur(16px)");
+  expect(barAudit.borderRadius).toBe("0px");
+  expect(barAudit.left).toBe(0);
+  expect(barAudit.width).toBe(barAudit.innerWidth);
+  expect(barAudit.height).toBeLessThanOrEqual(72);
+  expect(barAudit.bottom).toBe(barAudit.innerHeight);
+  expect(barAudit.scrubberWidth).toBe(barAudit.innerWidth);
+  expect(barAudit.sidebarBlur).toBe("none");
+  expect(barAudit.topbarBlur).toBe("none");
+  expect(barAudit.hasExclusiveSwitchInBar).toBe(false);
 
-  // 1) Home browse view with full-width flush bottom bar and zero right sidebar
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "fullbleed-home-browse.png"), animations: "disabled" });
+  // 4) Capture Home browse view with minimized left rail & simple bottom bar
+  await page.screenshot({
+    path: path.join(ARTIFACT_DIR, "ytm-home-minimized-rail.png"),
+    animations: "disabled",
+  });
 
-  // 2) Full-bleed Player View (Up next queue tab) filling entire main viewport
-  await page.getByRole("button", { name: "Buka antrean" }).click();
+  // 5) Toggle hamburger to expand sidebar on Home and capture screenshot
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await expect(page.locator(".sidebar")).toHaveClass(/is-expanded/);
+  const expandedWidth = await page.locator(".sidebar").evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  expect(expandedWidth).toBeGreaterThanOrEqual(200);
+  await page.screenshot({
+    path: path.join(ARTIFACT_DIR, "ytm-home-expanded-sidebar.png"),
+    animations: "disabled",
+  });
+
+  // Collapse sidebar back to default minimized rail
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await expect(page.locator(".sidebar")).toHaveClass(/is-collapsed/);
+
+  // Playing a song automatically enters Full View (NOT OS fullscreen!)
+  await page.locator(".editorial-hero-fab").click();
   await expect(page.locator(".full-player-screen")).toBeVisible();
-  await expect(page.locator(".queue-panel")).toHaveCount(0);
+  expect(await page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
+  await expect(page.locator(".full-player-nav")).toHaveCount(0);
   await expect(page.locator(".queue-item")).toHaveCount(4);
+  await expect(page.locator(".queue-duration").first()).toHaveText("4:47");
 
   const playerRectAudit = await page.evaluate(() => {
     const main = document.querySelector(".main-content")!.getBoundingClientRect();
@@ -415,40 +499,53 @@ test("captures Full-Bleed Player, Home, and Zen screenshots and verifies layout,
   });
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.mainWidth);
   expect(playerRectAudit.screenTop).toBe(playerRectAudit.mainTop);
-  expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(300);
+  expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(320);
   expect(playerRectAudit.artHeight).toBe(playerRectAudit.artWidth);
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "fullbleed-player-queue.png"), animations: "disabled" });
 
-  // 3) Full-bleed Player View -> Lyrics tab open
+  // 1) Capture Full View (UP NEXT tab active)
+  await page.screenshot({
+    path: path.join(ARTIFACT_DIR, "ytm-fullview-upnext.png"),
+    animations: "disabled",
+  });
+
+  // 2) Switch to LYRICS tab and capture Full View (LYRICS tab active)
   const lyricsTab = page.locator(".full-player-screen").getByRole("tab", { name: "Lyrics" });
   await lyricsTab.click();
   await expect(lyricsTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Silence")).toBeVisible();
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "fullbleed-player-lyrics.png"), animations: "disabled" });
+  await page.screenshot({
+    path: path.join(ARTIFACT_DIR, "ytm-fullview-lyrics.png"),
+    animations: "disabled",
+  });
 
-  // 4) Full-bleed Player View -> Telemetry tab open
+  // 3) Switch to TELEMETRY tab, enable Exclusive output to show real WASAPI stats, and capture
   const telemetryTab = page.locator(".full-player-screen").getByRole("tab", { name: "Telemetry" });
   await telemetryTab.click();
   await expect(telemetryTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".telemetry-list")).toBeVisible();
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "fullbleed-player-telemetry.png"), animations: "disabled" });
+  await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
+  await expect(page.getByText("Active (WASAPI Exclusive)")).toBeVisible();
+  await expect(page.getByText("PCM16 stereo 48000 Hz")).toBeVisible();
+  await page.screenshot({
+    path: path.join(ARTIFACT_DIR, "ytm-fullview-telemetry.png"),
+    animations: "disabled",
+  });
+  await page.getByRole("switch", { name: "Exclusive output" }).click({ force: true });
+  await expect(page.getByRole("switch", { name: "Exclusive output" })).not.toBeChecked();
 
-  // 5) Zen Focus Mode with synced lyrics via 'Z' key
-  await page.keyboard.press("KeyZ");
-  await expect(page.locator(".zen-overlay")).toBeVisible();
-  await expect(page.locator(".zen-overlay").getByText("Silence")).toBeVisible();
-  await page.screenshot({ path: path.join(ARTIFACT_DIR, "fullbleed-zen-focus.png"), animations: "disabled" });
-
-  // Exit Zen Focus Mode with Escape
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".zen-overlay")).toHaveCount(0);
-
-  // Return to Home browse
-  await page.getByRole("button", { name: "Back to browsing" }).click();
+  // Clicking chevron ▾ closes Full View back to browsing; clicking ▴ re-opens it
+  await page.getByRole("button", { name: "Close full player" }).click();
+  await expect(page.locator(".full-player-screen")).toHaveCount(0);
   await expect(page.locator(".editorial-hero-title")).toBeVisible();
 
+  await page.getByRole("button", { name: "Open full player" }).click();
+  await expect(page.locator(".full-player-screen")).toBeVisible();
+
+  // Navigating to Home from Sidebar closes Full View
+  await page.getByRole("navigation").getByRole("button", { name: "Home", exact: true }).click();
+  await expect(page.locator(".full-player-screen")).toHaveCount(0);
+
   // Verify Settings Canvas + Warm Light & OLED Pitch Black themes
-  await page.getByRole("button", { name: "Settings" }).last().click();
+  await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 
   await page.getByRole("tab", { name: "Artwork" }).click();
@@ -462,7 +559,7 @@ test("captures Full-Bleed Player, Home, and Zen screenshots and verifies layout,
   await page.keyboard.press("Escape");
   await expect(page.locator(".app-shell")).toHaveClass(/theme-light/);
 
-  await page.getByRole("button", { name: "Settings" }).last().click();
+  await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Playback" }).click();
   await page.getByRole("combobox", { name: "Theme" }).click();
   await page.getByRole("option", { name: "OLED Pitch Black" }).click();
@@ -471,11 +568,11 @@ test("captures Full-Bleed Player, Home, and Zen screenshots and verifies layout,
 });
 
 test("wires Spotify Canvas connect/disconnect and gates read-only playlists", async ({ page }) => {
-  const fixture = await installEditorialFixture(page, { theme: "dark", queueOpen: false, language: "en" });
+  const fixture = await installEditorialFixture(page, { theme: "dark", language: "en" });
   await page.goto("/");
 
   // Test Spotify Canvas connect & disconnect
-  await page.getByRole("button", { name: "Settings" }).last().click();
+  await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Artwork" }).click();
   await page.getByLabel("Spotify sp_dc cookie or session token").fill("sp_dc_fixture_value");
   await page.getByRole("button", { name: "Connect Spotify Canvas", exact: true }).click();

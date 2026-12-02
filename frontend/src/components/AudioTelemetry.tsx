@@ -1,5 +1,6 @@
 import { AlertCircle } from "lucide-react";
 import { Badge, Button, Switch } from "../ui";
+import { t } from "../i18n";
 import { time } from "../queue";
 import { usePlaybackPosition } from "../state/playbackClock";
 import type { Item, NativeAudioStatus, StreamInfo } from "../types";
@@ -76,7 +77,26 @@ export function AudioTelemetry({
           <strong className="telemetry-track-title">
             {current?.title ?? (en ? "No active track" : "Tidak ada lagu yang aktif")}
           </strong>
-          {current?.artist && <p className="telemetry-track-sub">{current.artist}</p>}
+          {current?.artist && (
+            <p className="telemetry-track-sub">
+              {[
+                current.artist,
+                current.album,
+                current.releaseDate || current.year,
+                current.viewCount != null
+                  ? `${t(language, "views")}: ${current.viewCount.toLocaleString()}`
+                  : "",
+                current.likeCount != null
+                  ? `${t(language, "likes")}: ${current.likeCount.toLocaleString()}`
+                  : "",
+                current.commentCount != null
+                  ? `${t(language, "comments")}: ${current.commentCount.toLocaleString()}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
         </div>
         <Badge tone={nativeMode ? (nativeStatus?.state === "error" ? "danger" : "accent") : "neutral"}>
           {nativeMode ? "WASAPI Exclusive" : "Shared"}
@@ -86,11 +106,28 @@ export function AudioTelemetry({
       {onToggleExclusive && (
         <div className="telemetry-control-row">
           <Switch
-            label={en ? "WASAPI Exclusive output" : "Output WASAPI Exclusive"}
+            label="Exclusive output"
+            description={
+              en
+                ? "WASAPI Exclusive · PCM 48 kHz (disables crossfade while active)"
+                : "WASAPI Exclusive · PCM 48 kHz (menonaktifkan crossfade saat aktif)"
+            }
             checked={nativeMode}
             onChange={onToggleExclusive}
             size="sm"
           />
+          {nativeMode && (
+            <div className="telemetry-native-notes">
+              <span className="native-mode-status" role="status">
+                Exclusive · PCM 48 kHz · FFmpeg resample · software volume · bukan bit-perfect · posisi{" "}
+                {time(nativeStatus?.position ?? position)}
+                {nativeStatus?.state === "error" ? ` · ${nativeStatus.error}` : ""}
+              </span>
+              <span className="native-crossfade-note">
+                Crossfade dinonaktifkan selama exclusive output. Preferensi tetap tersimpan untuk shared playback.
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -189,9 +226,7 @@ export function AudioTelemetry({
           <span>{nativeStatus.error || "Exclusive output error"}</span>
           {onToggleExclusive && (
             <Button size="xs" variant="light" onClick={() => onToggleExclusive(false)}>
-              {en
-                ? `Continue in shared output at ${time(nativeStatus.position)}`
-                : `Lanjutkan di shared output pada ${time(nativeStatus.position)}`}
+              {`Lanjutkan di shared output pada ${time(nativeStatus.position)}`}
             </Button>
           )}
         </div>

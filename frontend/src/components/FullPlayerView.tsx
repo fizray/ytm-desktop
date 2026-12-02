@@ -1,9 +1,10 @@
 import React, { useEffect, useRef } from "react";
-import { AudioLines, ChevronLeft, Disc3, GripVertical, ListMusic, Maximize2 } from "lucide-react";
+import { AudioLines, GripVertical, ListMusic, Play } from "lucide-react";
 import { Cover } from "./Cover";
-import { AudioTelemetry, parseCodec } from "./AudioTelemetry";
+import { AudioTelemetry } from "./AudioTelemetry";
 import { LyricsPanel } from "../LyricsPanel";
-import { Badge, Button, Switch, Tabs, TabsList, Tab, TabPanel } from "../ui";
+import { Switch, Tabs, TabsList, Tab, TabPanel } from "../ui";
+import { time } from "../queue";
 import { t } from "../i18n";
 import type { ArtworkResult, Item, NativeAudioStatus, StreamInfo } from "../types";
 
@@ -29,14 +30,11 @@ export type FullPlayerViewProps = {
   readyState: number;
   bufferedSeconds: number;
   seek: (seconds: number) => void;
-  onBack: () => void;
   onPick: (index: number) => void;
   onMoveQueue: (from: number, to: number) => void;
   onClearQueue: () => void;
   onToggleAutoplay: (checked: boolean) => void;
   onToggleExclusive: (enabled: boolean) => void;
-  onFullscreen: () => void;
-  onOpenZen: () => void;
   renderTrackMenu: (item: Item, index?: number) => React.ReactNode;
   reduceMotion: boolean;
   language: string;
@@ -62,14 +60,11 @@ export function FullPlayerView({
   readyState,
   bufferedSeconds,
   seek,
-  onBack,
   onPick,
   onMoveQueue,
   onClearQueue,
   onToggleAutoplay,
   onToggleExclusive,
-  onFullscreen,
-  onOpenZen,
   renderTrackMenu,
   reduceMotion,
   language,
@@ -98,57 +93,19 @@ export function FullPlayerView({
     return () => document.removeEventListener("visibilitychange", syncVideo);
   }, [showMotion, artwork?.motionUrl, reduceMotion]);
 
-  const metadata = item
-    ? [
-        item.releaseDate || item.year || artwork?.year,
-        item.viewCount != null
-          ? `${t(language, "views")}: ${item.viewCount.toLocaleString()}`
-          : "",
-        item.likeCount != null
-          ? `${t(language, "likes")}: ${item.likeCount.toLocaleString()}`
-          : "",
-        item.commentCount != null
-          ? `${t(language, "comments")}: ${item.commentCount.toLocaleString()}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
-
-  const qualityLabel = stream?.mime
-    ? `${parseCodec(stream.mime, language)}${stream.bitrate ? ` · ${Math.round(stream.bitrate / 1000)} kbps` : ""}${nativeMode ? " · WASAPI Exclusive" : ""}`
-    : nativeMode
-      ? "WASAPI Exclusive · PCM 48 kHz"
-      : "";
+  const queueSourceLabel = item?.album
+    ? item.album
+    : item?.title
+      ? `${item.title} Mix`
+      : en
+        ? "Play queue"
+        : "Urutan pemutaran";
 
   return (
     <section
       className="full-player-screen"
       aria-label={en ? "Full player" : "Pemutar penuh"}
     >
-      <div className="full-player-nav">
-        <Button
-          variant="subtle"
-          leftSection={<ChevronLeft size={16} />}
-          onClick={onBack}
-        >
-          {t(language, "backBrowse")}
-        </Button>
-        <div className="ui-row-xs">
-          <Button
-            variant="default"
-            size="xs"
-            leftSection={<Maximize2 size={14} />}
-            onClick={onOpenZen}
-          >
-            {t(language, "zenFocus")}
-          </Button>
-          <Button variant="light" size="xs" onClick={onFullscreen}>
-            {t(language, "fullscreen")}
-          </Button>
-        </div>
-      </div>
-
       <div className="full-player-stage">
         <div className="full-player-hero">
           <div className="full-art">
@@ -166,37 +123,11 @@ export function FullPlayerView({
               <Cover
                 item={item}
                 srcOverride={artwork?.albumArtworkUrl}
-                size={520}
+                size={560}
                 priority
                 className="full-art-cover"
               />
             )}
-          </div>
-
-          <div className="full-copy">
-            <div className="full-copy-kicker-row">
-              <span className="editorial-hero-kicker">
-                {t(language, "nowPlaying").toLocaleUpperCase()}
-              </span>
-              {qualityLabel && (
-                <span className="editorial-format-pill">
-                  <Disc3 size={12} />
-                  <span>{qualityLabel}</span>
-                </span>
-              )}
-            </div>
-            <h2>
-              {item?.title || (en ? "No track selected" : "Belum ada lagu")}
-            </h2>
-            <p className="full-copy-artist">{item?.artist || "ytmd"}</p>
-            <p className="full-copy-meta">
-              {item
-                ? item.album || t(language, "albumUnavailable")
-                : en
-                  ? "Pick a song to start listening."
-                  : "Pilih lagu untuk mulai mendengarkan."}
-              {metadata ? ` · ${metadata}` : ""}
-            </p>
           </div>
         </div>
 
@@ -217,21 +148,26 @@ export function FullPlayerView({
               className="full-player-tab-panel full-player-queue-panel"
             >
               <div className="queue-scroll">
-                <div className="queue-label">
-                  <span className="queue-label-count">
-                    <span>
+                <div className="queue-header">
+                  <div className="queue-header-meta">
+                    <span className="queue-header-kicker">
+                      {en ? "Playing from" : "Diputar dari"}
+                    </span>
+                    <strong className="queue-header-source">
                       {queue.length
-                        ? en
-                          ? "Play queue"
-                          : "Urutan pemutaran"
+                        ? queueSourceLabel
                         : en
                           ? "No tracks yet"
                           : "Belum ada lagu"}
-                    </span>
-                    <Badge tone="neutral">{queue.length}</Badge>
-                  </span>
+                    </strong>
+                  </div>
+
                   {queue.length > 0 && (
-                    <button type="button" onClick={onClearQueue}>
+                    <button
+                      type="button"
+                      className="queue-clear-btn"
+                      onClick={onClearQueue}
+                    >
                       {en ? "Clear" : "Bersihkan"}
                     </button>
                   )}
@@ -253,53 +189,65 @@ export function FullPlayerView({
                   </div>
                 ) : (
                   <div className="queue-list">
-                    {queue.map((entry, i) => (
-                      <div
-                        className={`queue-item ${i === index ? "queue-active" : ""}`}
-                        key={`${entry.id}-${i}`}
-                        draggable
-                        onDragStart={(e) => {
-                          dragIndex.current = i;
-                          e.dataTransfer.effectAllowed = "move";
-                        }}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          if (dragIndex.current >= 0) {
-                            onMoveQueue(dragIndex.current, i);
-                          }
-                          dragIndex.current = -1;
-                        }}
-                      >
-                        <GripVertical className="drag-handle" size={14} />
-                        <button
-                          type="button"
-                          className="queue-song"
-                          onClick={() => onPick(i)}
+                    {queue.map((entry, i) => {
+                      const isActive = i === index;
+                      return (
+                        <div
+                          className={`queue-item ${isActive ? "queue-active" : ""}`}
+                          key={`${entry.id}-${i}`}
+                          draggable
+                          onDragStart={(e) => {
+                            dragIndex.current = i;
+                            e.dataTransfer.effectAllowed = "move";
+                          }}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (dragIndex.current >= 0) {
+                              onMoveQueue(dragIndex.current, i);
+                            }
+                            dragIndex.current = -1;
+                          }}
                         >
-                          <Cover item={entry} size={40} />
-                          <span>
-                            <strong>{entry.title}</strong>
-                            <small>
-                              {preloadedID === entry.id && i === index + 1
-                                ? "Siap diputar · "
-                                : ""}
-                              {entry.queueSource === "manual" ? "Antrean · " : ""}
-                              {entry.recommended ? "Rekomendasi · " : ""}
-                              {entry.artist}
-                            </small>
+                          <GripVertical className="drag-handle" size={14} />
+                          <button
+                            type="button"
+                            className="queue-song"
+                            onClick={() => onPick(i)}
+                          >
+                            <span className="queue-thumb">
+                              <Cover item={entry} size={40} />
+                              {isActive && (
+                                <span className="queue-thumb-overlay" aria-hidden="true">
+                                  {playing ? (
+                                    <AudioLines size={15} />
+                                  ) : (
+                                    <Play size={14} fill="currentColor" />
+                                  )}
+                                </span>
+                              )}
+                            </span>
+                            <span className="queue-song-copy">
+                              <strong>{entry.title}</strong>
+                              <small>
+                                {preloadedID === entry.id && i === index + 1
+                                  ? "Siap diputar · "
+                                  : ""}
+                                {entry.queueSource === "manual" ? "Antrean · " : ""}
+                                {entry.recommended ? "Rekomendasi · " : ""}
+                                {entry.artist}
+                              </small>
+                            </span>
+                          </button>
+                          <span className="queue-duration">
+                            {entry.duration ? time(entry.duration) : ""}
                           </span>
-                        </button>
-                        {i === index && playing && (
-                          <AudioLines
-                            size={15}
-                            color="var(--ui-accent)"
-                            className="queue-playing-icon"
-                          />
-                        )}
-                        {renderTrackMenu(entry, i)}
-                      </div>
-                    ))}
+                          <div className="queue-item-menu">
+                            {renderTrackMenu(entry, i)}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -1,16 +1,14 @@
 import {
+  Activity,
   AlertCircle,
-  ExternalLink,
   Heart,
-  Info,
-  ListMusic,
-  Maximize2,
-  Music2,
+  ListPlus,
+  Maximize,
+  MoreVertical,
   Pause,
   Play,
   Repeat,
   Repeat1,
-  Settings,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -20,32 +18,16 @@ import {
   X,
 } from "lucide-react";
 import { Cover } from "./Cover";
-import { PlayerScrubber } from "./PlayerScrubber";
-import { Button, IconButton, Slider, Spinner, Switch } from "../ui";
+import { PlayerScrubber, PlayerTimecode } from "./PlayerScrubber";
+import { IconButton, Menu, MenuDivider, MenuItem, Slider, Spinner } from "../ui";
 import { time } from "../queue";
 import { t } from "../i18n";
-import { usePlaybackPosition } from "../state/playbackClock";
-import type { FullPlayerTab } from "./FullPlayerView";
 import type { Item, NativeAudioStatus } from "../types";
-
-function NativePositionStatus({
-  nativeStatus,
-}: {
-  nativeStatus: NativeAudioStatus | null;
-}) {
-  const position = usePlaybackPosition();
-  return (
-    <span className="native-mode-status" role="status">
-      Exclusive · PCM 48 kHz · FFmpeg resample · software volume · bukan bit-perfect · posisi{" "}
-      {time(nativeStatus?.position ?? position)}
-      {nativeStatus?.state === "error" ? ` · ${nativeStatus.error}` : ""}
-    </span>
-  );
-}
 
 export type PlayerDockProps = {
   current?: Item;
   artworkUrl?: string;
+  artworkYear?: number;
   currentLiked: boolean;
   canLike: boolean;
   ready: boolean;
@@ -60,13 +42,9 @@ export type PlayerDockProps = {
   nativeMode: boolean;
   nativeStatus: NativeAudioStatus | null;
   playerOpen: boolean;
-  activePlayerTab: FullPlayerTab;
-  infoOpen: boolean;
-  zenOpen: boolean;
   playError: string;
   language: string;
-  onOpenPlayer: () => void;
-  onOpenQueue: () => void;
+  onTogglePlayer: () => void;
   onLike: () => void;
   onToggleShuffle: () => void;
   onPrevious: () => void;
@@ -77,12 +55,10 @@ export type PlayerDockProps = {
   onToggleExclusive: (enabled: boolean) => void;
   onStop: () => void;
   onFullscreen: () => void;
-  onOpenLyrics: () => void;
-  onOpenInfo: () => void;
-  onOpenZen: () => void;
+  onOpenTelemetry: () => void;
+  onAddToPlaylist: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
-  onOpenSettings: () => void;
   onRetryPlay: () => void;
   onDismissError: () => void;
 };
@@ -90,6 +66,7 @@ export type PlayerDockProps = {
 export function PlayerDock({
   current,
   artworkUrl,
+  artworkYear,
   currentLiked,
   canLike,
   ready,
@@ -104,13 +81,9 @@ export function PlayerDock({
   nativeMode,
   nativeStatus,
   playerOpen,
-  activePlayerTab,
-  infoOpen,
-  zenOpen,
   playError,
   language,
-  onOpenPlayer,
-  onOpenQueue,
+  onTogglePlayer,
   onLike,
   onToggleShuffle,
   onPrevious,
@@ -121,21 +94,37 @@ export function PlayerDock({
   onToggleExclusive,
   onStop,
   onFullscreen,
-  onOpenLyrics,
-  onOpenInfo,
-  onOpenZen,
+  onOpenTelemetry,
+  onAddToPlaylist,
   onVolumeChange,
   onToggleMute,
-  onOpenSettings,
   onRetryPlay,
   onDismissError,
 }: PlayerDockProps) {
+  const en = language === "en";
+  const trackSubtitle = current
+    ? [current.artist, current.album, current.releaseDate || current.year || artworkYear]
+        .filter(Boolean)
+        .join(" · ")
+    : "ytmd";
+
   return (
     <footer className="player-bar" aria-label="Media dock">
+      <PlayerScrubber
+        fallbackDuration={current?.duration || 0}
+        disabled={!hasSource}
+        onCommitSeek={onCommitSeek}
+      />
+
       {playError && (
         <div className="playback-error" role="alert">
           <AlertCircle size={15} />
           <span>{playError}</span>
+          {nativeMode && nativeStatus?.state === "error" && (
+            <button type="button" onClick={() => onToggleExclusive(false)}>
+              Lanjutkan di shared output pada {time(nativeStatus.position)}
+            </button>
+          )}
           <button type="button" onClick={onRetryPlay}>
             Coba lagi
           </button>
@@ -149,162 +138,185 @@ export function PlayerDock({
         </div>
       )}
 
+      <div className={`player-left ${buffering || resolving ? "is-buffering" : ""}`}>
+        <IconButton
+          label="Lagu sebelumnya"
+          disabled={!current || resolving}
+          onClick={onPrevious}
+        >
+          <SkipBack size={19} fill="currentColor" />
+        </IconButton>
+
+        <button
+          type="button"
+          className="main-play"
+          aria-label={playbackRequested || playing ? "Pause" : "Putar"}
+          disabled={!current || !ready}
+          onClick={onTogglePlay}
+        >
+          {resolving || buffering ? (
+            <Spinner size={18} />
+          ) : playbackRequested || playing ? (
+            <Pause size={24} fill="currentColor" />
+          ) : (
+            <Play size={24} fill="currentColor" />
+          )}
+        </button>
+
+        <IconButton
+          label="Lagu berikutnya"
+          disabled={!current || resolving}
+          onClick={onNext}
+        >
+          <SkipForward size={19} fill="currentColor" />
+        </IconButton>
+
+        <PlayerTimecode fallbackDuration={current?.duration || 0} />
+
+        {(buffering || resolving) && (
+          <span className="buffer-status" role="status">
+            {resolving ? "Menyiapkan audio…" : "Buffering…"}
+          </span>
+        )}
+      </div>
+
       <div className="player-track">
         <button
           type="button"
           className="player-track-trigger"
-          title={language === "en" ? "Open full player" : "Buka pemutar penuh"}
-          onClick={onOpenPlayer}
+          title={
+            playerOpen
+              ? en
+                ? "Close full player"
+                : "Tutup pemutar penuh"
+              : en
+                ? "Open full player"
+                : "Buka pemutar penuh"
+          }
+          onClick={onTogglePlayer}
         >
-          <Cover item={current} srcOverride={artworkUrl} size={48} />
+          <Cover item={current} srcOverride={artworkUrl} size={40} />
           <div className="player-track-copy">
-            <strong>{current?.title || "Pilih lagu pertamamu"}</strong>
-            <small>{current?.artist || "ytmd · siap memutar"}</small>
+            <strong>
+              {current?.title || (en ? "Pick your first song" : "Pilih lagu pertamamu")}
+            </strong>
+            <small>{trackSubtitle}</small>
           </div>
         </button>
+
         <IconButton
           label={currentLiked ? "Hapus like" : "Sukai lagu"}
           disabled={!current || !canLike}
           active={currentLiked}
           onClick={onLike}
         >
-          <Heart size={16} fill={currentLiked ? "currentColor" : "none"} />
+          <Heart size={17} fill={currentLiked ? "currentColor" : "none"} />
         </IconButton>
-      </div>
 
-      <div
-        className={`player-center ${buffering || resolving ? "is-buffering" : ""}`}
-      >
-        <div className="transport">
-          <IconButton label="Acak" active={shuffle} onClick={onToggleShuffle}>
-            <Shuffle size={16} />
-          </IconButton>
-          <IconButton
-            label="Lagu sebelumnya"
-            disabled={!current || resolving}
-            onClick={onPrevious}
+        <Menu
+          align="end"
+          trigger={(props) => (
+            <button
+              type="button"
+              ref={props.ref}
+              className="ui-icon-btn ui-icon-btn--subtle ui-icon-btn--md"
+              aria-label={en ? "More player actions" : "Opsi pemutar lainnya"}
+              aria-haspopup={props["aria-haspopup"]}
+              aria-expanded={props["aria-expanded"]}
+              onClick={props.onClick}
+            >
+              <MoreVertical size={17} />
+            </button>
+          )}
+        >
+          <MenuItem
+            leftSection={<Square size={14} />}
+            disabled={!current}
+            onClick={onStop}
           >
-            <SkipBack size={18} fill="currentColor" />
-          </IconButton>
-          <button
-            type="button"
-            className="main-play"
-            aria-label={playbackRequested || playing ? "Pause" : "Putar"}
-            disabled={!current || !ready}
-            onClick={onTogglePlay}
+            Stop
+          </MenuItem>
+          <MenuItem
+            leftSection={<Activity size={14} />}
+            disabled={!current}
+            onClick={onOpenTelemetry}
           >
-            {resolving || buffering ? (
-              <Spinner size={16} />
-            ) : playbackRequested || playing ? (
-              <Pause size={18} fill="currentColor" />
-            ) : (
-              <Play size={18} fill="currentColor" />
-            )}
-          </button>
-          <IconButton
-            label="Lagu berikutnya"
-            disabled={!current || resolving}
-            onClick={onNext}
+            {t(language, "audioInfo")}
+          </MenuItem>
+          <MenuItem
+            leftSection={<ListPlus size={14} />}
+            disabled={!current || !canLike}
+            onClick={onAddToPlaylist}
           >
-            <SkipForward size={18} fill="currentColor" />
-          </IconButton>
-          <IconButton
-            label={`Repeat: ${repeat}`}
-            active={repeat !== "off"}
-            onClick={onCycleRepeat}
+            {en ? "Add to playlist" : "Tambahkan ke playlist"}
+          </MenuItem>
+          <MenuDivider />
+          <MenuItem
+            leftSection={<Maximize size={14} />}
+            onClick={onFullscreen}
           >
-            {repeat === "one" ? <Repeat1 size={16} /> : <Repeat size={16} />}
-          </IconButton>
-        </div>
-
-        {(buffering || resolving) && (
-          <div className="buffer-status" role="status">
-            {resolving ? "Menyiapkan audio…" : "Buffering…"}
-          </div>
-        )}
-
-        {nativeMode && (
-          <div className="native-dock-notices">
-            <NativePositionStatus nativeStatus={nativeStatus} />
-            <span className="native-crossfade-note">
-              Crossfade dinonaktifkan selama exclusive output. Preferensi tetap tersimpan untuk shared playback.
-            </span>
-            {nativeStatus?.state === "error" && (
-              <Button
-                size="xs"
-                variant="light"
-                onClick={() => onToggleExclusive(false)}
-              >
-                Lanjutkan di shared output pada {time(nativeStatus.position)}
-              </Button>
-            )}
-          </div>
-        )}
-
-        <PlayerScrubber
-          fallbackDuration={current?.duration || 0}
-          disabled={!hasSource}
-          onCommitSeek={onCommitSeek}
-        />
+            {t(language, "fullscreen")}
+          </MenuItem>
+        </Menu>
       </div>
 
       <div className="player-tools">
-        <Switch
-          aria-label="Exclusive output"
-          checked={nativeMode}
-          onChange={onToggleExclusive}
-          size="sm"
-        />
-        <IconButton label="Stop" onClick={onStop}>
-          <Square size={14} fill="currentColor" />
-        </IconButton>
-        <IconButton label={t(language, "zenFocus")} active={zenOpen} onClick={onOpenZen}>
-          <Maximize2 size={16} />
-        </IconButton>
-        <IconButton label="Fullscreen" onClick={onFullscreen}>
-          <ExternalLink size={16} />
-        </IconButton>
+        <div className="volume-control">
+          <div className="volume-slider-wrap">
+            <Slider
+              aria-label="Volume"
+              className="volume-slider"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(volume * 100)}
+              onChange={(value) => onVolumeChange(value / 100)}
+              label={(value) => `${Math.round(value)}%`}
+            />
+          </div>
+          <IconButton
+            label={volume === 0 ? "Aktifkan suara" : "Bisukan"}
+            onClick={onToggleMute}
+          >
+            {volume ? <Volume2 size={18} /> : <VolumeX size={18} />}
+          </IconButton>
+        </div>
+
         <IconButton
-          label="Buka antrean"
-          active={playerOpen && activePlayerTab === "next"}
-          onClick={onOpenQueue}
+          label={`Repeat: ${repeat}`}
+          active={repeat !== "off"}
+          onClick={onCycleRepeat}
         >
-          <ListMusic size={16} />
+          {repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
         </IconButton>
-        <IconButton
-          label="Lirik"
-          active={playerOpen && activePlayerTab === "lyrics"}
-          onClick={onOpenLyrics}
+
+        <IconButton label="Acak" active={shuffle} onClick={onToggleShuffle}>
+          <Shuffle size={18} />
+        </IconButton>
+
+        <button
+          type="button"
+          className={`player-chevron-btn ${playerOpen ? "is-open" : ""}`}
+          aria-label={
+            playerOpen
+              ? en
+                ? "Close full player"
+                : "Tutup pemutar penuh"
+              : en
+                ? "Open full player"
+                : "Buka pemutar penuh"
+          }
+          aria-expanded={playerOpen}
+          onClick={onTogglePlayer}
         >
-          <Music2 size={16} />
-        </IconButton>
-        <IconButton
-          label="Informasi audio"
-          active={infoOpen}
-          disabled={!current}
-          onClick={onOpenInfo}
-        >
-          <Info size={16} />
-        </IconButton>
-        <IconButton
-          label={volume === 0 ? "Aktifkan suara" : "Bisukan"}
-          onClick={onToggleMute}
-        >
-          {volume ? <Volume2 size={17} /> : <VolumeX size={17} />}
-        </IconButton>
-        <Slider
-          aria-label="Volume"
-          className="volume-slider"
-          min={0}
-          max={100}
-          step={1}
-          value={Math.round(volume * 100)}
-          onChange={(value) => onVolumeChange(value / 100)}
-          label={(value) => `${Math.round(value)}%`}
-        />
-        <IconButton label={t(language, "settings")} onClick={onOpenSettings}>
-          <Settings size={16} />
-        </IconButton>
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            {playerOpen ? (
+              <polygon points="2.5,4.5 11.5,4.5 7,10" fill="currentColor" />
+            ) : (
+              <polygon points="2.5,9.5 11.5,9.5 7,4" fill="currentColor" />
+            )}
+          </svg>
+        </button>
       </div>
     </footer>
   );

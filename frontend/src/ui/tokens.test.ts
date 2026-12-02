@@ -34,6 +34,8 @@ describe("Editorial Swiss Zen WCAG AA Contrast & Anti-Slop Guarantees", () => {
     expect(styleCss).toContain("backdrop-filter: blur(16px)");
     expect(styleCss).not.toContain(".queue-panel");
     expect(styleCss).not.toContain(".editorial-dock");
+    expect(styleCss).not.toContain(".zen-overlay");
+    expect(styleCss).not.toContain(".zen-trigger-pill");
   });
 
   it("has zero @mantine imports remaining across frontend/src", () => {

@@ -14,10 +14,13 @@ test('catalogue and full player preserve full release date and known zero counts
   await page.getByRole('textbox',{name:'Cari musik',exact:true}).press('Enter');
   await expect(page.locator('.track-identity')).toContainText('2024-03-15');
   await page.getByRole('button',{name:'Putar',exact:true}).click();
-  await expect(page.locator('.full-copy')).toContainText('Fixture album');
-  await expect(page.locator('.full-copy')).toContainText('2024-03-15');
-  await expect(page.locator('.full-copy')).toContainText('Tayangan: 0');
-  await expect(page.locator('.full-copy')).toContainText('Suka: 0');
-  await expect(page.locator('.full-copy')).not.toContainText('Komentar:');
+  await expect(page.locator('.player-track')).toContainText('Fixture album');
+  await expect(page.locator('.player-track')).toContainText('2024-03-15');
+  await page.locator('.full-player-screen').getByRole('tab',{name:'Telemetri',exact:true}).click();
+  await expect(page.locator('.telemetry-head')).toContainText('Fixture album');
+  await expect(page.locator('.telemetry-head')).toContainText('2024-03-15');
+  await expect(page.locator('.telemetry-head')).toContainText('Tayangan: 0');
+  await expect(page.locator('.telemetry-head')).toContainText('Suka: 0');
+  await expect(page.locator('.telemetry-head')).not.toContainText('Komentar:');
  }finally{await fixture.close()}
 });

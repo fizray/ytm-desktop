@@ -244,7 +244,8 @@ try {
     checks.crossfadeContinuity = true;
     fixtureStarts = await page.evaluate(() => window.__nativeFixtureStarts.length);
   }
-  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await page.getByRole('button', { name: 'Opsi pemutar lainnya' }).click();
+  await page.getByRole('menuitem', { name: 'Stop', exact: true }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('audio')].length > 0 && [...document.querySelectorAll('audio')].every(audio => audio.paused), undefined, { timeout: 5000 });
   checks.stopPausesAllAudio = true;
   if(realReporting){

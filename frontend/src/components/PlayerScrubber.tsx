@@ -20,8 +20,7 @@ export function PlayerScrubber({
   const displayPos = seekPreview ?? position;
 
   return (
-    <div className="seek-row">
-      <span className="timecode">{time(displayPos)}</span>
+    <div className="seek-row player-edge-scrubber">
       <Slider
         aria-label="Posisi pemutaran"
         label={time}
@@ -36,7 +35,20 @@ export function PlayerScrubber({
           onCommitSeek(value);
         }}
       />
-      <span className="timecode">{time(total)}</span>
     </div>
+  );
+}
+
+export function PlayerTimecode({
+  fallbackDuration,
+}: {
+  fallbackDuration: number;
+}) {
+  const { position, duration } = usePlaybackClock();
+  const total = duration || fallbackDuration || 0;
+  return (
+    <span className="player-timecode" aria-label="Waktu pemutaran">
+      {time(position)} / {time(total)}
+    </span>
   );
 }

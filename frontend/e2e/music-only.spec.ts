@@ -40,7 +40,7 @@ test('pending music-only lookup is cancelled by pause and cannot replace a new s
   await page.goto('/');await page.getByRole('button',{name:'Putar',exact:true}).click();
   await expect.poll(()=>requested).toBe(true);
   await page.getByRole('button',{name:'Pause',exact:true}).click();
-  await page.getByRole('button',{name:'Kembali ke jelajah',exact:true}).click();
+  await page.getByRole('button',{name:'Tutup pemutar penuh',exact:true}).click();
   await page.getByRole('button',{name:'Putar Gapless C',exact:true}).click();
   await expect.poll(()=>fixture.starts.length).toBe(1);release();
   await expect(page.locator('footer')).toContainText('Gapless C');
@@ -94,7 +94,7 @@ test('changing music-only during exclusive playback waits for the old pause',asy
   await page.getByRole('tab',{name:'Pemutaran',exact:true}).click();
   await page.getByRole('switch',{name:'Utamakan versi audio',exact:true}).check();
   await expect.poll(()=>pauseRequested).toBe(true);
-  await expect(page.locator('.full-copy h2')).toHaveText('Prepared audio');
+  await expect(page.locator('.player-track strong')).toHaveText('Prepared audio');
   expect(starts).toEqual([video.id]);release();
   await expect.poll(()=>starts).toEqual([video.id,audio.id]);
   await expect.poll(()=>fixture.starts.map((item:{id:string})=>item.id)).toEqual([video.id,audio.id]);

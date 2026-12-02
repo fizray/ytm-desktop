@@ -16,7 +16,7 @@ test('manual addition survives a context switch and reload stays paused', async 
     await page.reload();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     expect(await page.locator('audio[data-active="true"]').evaluate((a:HTMLAudioElement)=>a.paused)).toBe(true);
-    await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
+    await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();
     await expect(page.locator('.queue-item').last()).toContainText('Gapless B');
   } finally {await f.close();}
 });
@@ -31,13 +31,13 @@ test('manual queue reorder survives reload and keeps active song paused', async 
     await page.getByRole('button',{name:'Menu Gapless B'}).first().click();
     await page.getByRole('menuitem',{name:'Putar berikutnya',exact:true}).click();
     await expect.poll(()=>f.state.queue.slice(1,3).map((x:{id:string})=>x.id)).toEqual(['gapless___B','gapless___C']);
-    await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
+    await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();
     const queue=page.locator('.full-player-screen');
     await queue.getByRole('button',{name:'Menu Gapless C'}).first().click();
     await page.getByRole('menuitem',{name:'Pindah ke atas',exact:true}).click();
     await expect.poll(()=>f.state.queue.slice(1,3).map((x:{id:string})=>x.id)).toEqual(['gapless___C','gapless___B']);
     await page.reload();
-    await page.getByRole('button',{name:'Buka antrean',exact:true}).click();
+    await page.getByRole('button',{name:'Buka pemutar penuh',exact:true}).click();
     await expect(queue.locator('.queue-item').nth(1)).toContainText('Gapless C');
     await expect(queue.locator('.queue-item').nth(2)).toContainText('Gapless B');
     expect(await page.locator('audio[data-active="true"]').evaluate((a:HTMLAudioElement)=>a.paused)).toBe(true);
@@ -66,7 +66,7 @@ test('a delayed radio response cannot alter a newly selected context', async ({p
     await page.goto('/');
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(()=>f.radioCalls).toBeGreaterThanOrEqual(1);
-    await page.getByRole('button',{name:'Kembali ke jelajah'}).click();
+    await page.getByRole('button',{name:'Tutup pemutar penuh'}).click();
     await page.getByRole('button',{name:'Putar Gapless C',exact:true}).first().click();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     release();
@@ -90,7 +90,7 @@ test('a delayed Next radio response cannot replace a newly selected song', async
     await expect.poll(()=>f.radioCalls).toBe(1);
     await page.getByRole('button',{name:'Lagu berikutnya',exact:true}).click();
     await expect.poll(()=>f.radioCalls).toBe(2);
-    await page.getByRole('button',{name:'Kembali ke jelajah'}).click();
+    await page.getByRole('button',{name:'Tutup pemutar penuh'}).click();
     await page.getByRole('button',{name:'Putar Gapless C',exact:true}).first().click();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     release();
@@ -109,7 +109,7 @@ test('radio remembers prior suggestions when the collection changes', async ({pa
     await page.goto('/');
     await page.getByRole('button',{name:'Putar',exact:true}).click();
     await expect.poll(()=>f.state.queue.some((x:{id:string})=>x.id==='gapless___B')).toBe(true);
-    await page.getByRole('button',{name:'Kembali ke jelajah'}).click();
+    await page.getByRole('button',{name:'Tutup pemutar penuh'}).click();
     await page.getByRole('button',{name:'Putar Gapless C',exact:true}).click();
     await expect(page.locator('.player-track strong')).toHaveText('Gapless C');
     await expect.poll(()=>f.starts.some((x:{id:string})=>x.id==='fresh-radio'),{timeout:10000}).toBe(true);

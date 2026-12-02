@@ -27,6 +27,11 @@ const nativeStatus = (state: string, position = 2) => ({
   seekMode: "decode from relay start; discard to target",
 });
 
+async function openTelemetryTab(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: "Open full player" }).click();
+  await page.locator(".full-player-screen").getByRole("tab", { name: "Telemetry" }).click();
+}
+
 test("exclusive playback keeps one output and drives native controls and reporting", async ({ page }) => {
   const calls: string[] = [];
   const errors: string[] = [];
@@ -61,6 +66,7 @@ test("exclusive playback keeps one output and drives native controls and reporti
   await page.goto("/");
   await expect.poll(() => errors).toEqual([]);
   await expect(page.locator(".player-track strong")).toHaveText("Native fixture");
+  await openTelemetryTab(page);
   await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
   await page.getByRole("button", { name: "Putar", exact: true }).click();
   await expect.poll(() => calls.includes("start")).toBe(true);
@@ -77,15 +83,12 @@ test("exclusive playback keeps one output and drives native controls and reporti
   await page.keyboard.press("Home");
   await expect.poll(() => calls.includes("volume")).toBe(true);
   await expect(page.getByText(/Crossfade dinonaktifkan/)).toBeVisible();
-  await page.getByRole("button", { name: "Informasi audio" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await expect(page.getByRole("dialog").getByText("Informasi audio")).toBeVisible();
-  await expect(page.getByRole("dialog").getByText("Active (WASAPI Exclusive)")).toBeVisible();
-  await expect(page.getByRole("dialog").getByText("PCM16 stereo 48000 Hz")).toBeVisible();
-  await expect(page.getByRole("dialog").getByText(/FFmpeg resample/)).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(page.getByText("Active (WASAPI Exclusive)")).toBeVisible();
+  await expect(page.getByText("PCM16 stereo 48000 Hz")).toBeVisible();
+  await expect(page.getByText(/FFmpeg resample/).first()).toBeVisible();
   expect(calls.filter((call) => call === "playback-start")).toHaveLength(1);
-  await page.getByRole("button", { name: "Stop" }).click();
+  await page.getByRole("button", { name: "More player actions" }).click();
+  await page.getByRole("menuitem", { name: "Stop" }).click();
   await expect.poll(() => calls.includes("stop")).toBe(true);
 });
 
@@ -114,12 +117,13 @@ test("native failure offers explicit position-preserving shared fallback without
   });
   await page.addInitScript(() => localStorage.removeItem("ytmusic.native-exclusive"));
   await page.goto("/");
+  await openTelemetryTab(page);
   await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
   await page.getByRole("button", { name: "Putar", exact: true }).click();
   await expect.poll(() => calls.includes("playback-start")).toBe(true);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(page.getByRole("button", { name: /Lanjutkan di shared output pada/ })).toBeVisible();
-  await page.getByRole("button", { name: /Lanjutkan di shared output pada/ }).click();
+  await expect(page.getByRole("button", { name: /Lanjutkan di shared output pada/ }).first()).toBeVisible();
+  await page.getByRole("button", { name: /Lanjutkan di shared output pada/ }).first().click();
   await expect.poll(() => calls.includes("stop")).toBe(true);
   await expect.poll(() => calls.includes("resolve")).toBe(false);
   await page.getByRole("button", { name: "Putar", exact: true }).click();
@@ -154,6 +158,7 @@ test("switching from shared to exclusive mode preserves playback position", asyn
   });
   await page.addInitScript(() => localStorage.removeItem("ytmusic.native-exclusive"));
   await page.goto("/");
+  await openTelemetryTab(page);
   await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
   await page.getByRole("button", { name: "Putar", exact: true }).click();
   await expect.poll(() => calls.includes("start")).toBe(true);
@@ -192,6 +197,7 @@ test("repeat-one in native mode cleanly loops track without hanging or skipping"
   });
   await page.addInitScript(() => localStorage.removeItem("ytmusic.native-exclusive"));
   await page.goto("/");
+  await openTelemetryTab(page);
   await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
   await page.getByRole("button", { name: "Putar", exact: true }).click();
   await expect.poll(() => playCount).toBeGreaterThanOrEqual(2);

@@ -37,16 +37,14 @@ import type {
   StreamInfo,
 } from "./types";
 import { playbackClock } from "./state/playbackClock";
-import { Alert, Button, Dialog, toast } from "./ui";
+import { Alert, toast } from "./ui";
 import { resolveImageSrc } from "./components/Cover";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { CatalogContent } from "./components/CatalogContent";
 import { PlayerDock } from "./components/PlayerDock";
-import { ZenFocusOverlay } from "./components/ZenFocusOverlay";
 import { FullPlayerView, type FullPlayerTab } from "./components/FullPlayerView";
 import { TrackMenu } from "./components/TrackMenu";
-import { AudioTelemetry } from "./components/AudioTelemetry";
 import { GoogleLoginModal } from "./components/GoogleLoginModal";
 import { PlaylistPickerModal } from "./components/PlaylistPickerModal";
 
@@ -92,6 +90,8 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [view, setView] = useState<NavView>(initialView);
   const [back, setBack] = useState<NavView[]>([]);
+  const [forward, setForward] = useState<NavView[]>([]);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [page, setPage] = useState<Page | null>(null);
   const catalogRequest = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
@@ -109,7 +109,6 @@ export default function App() {
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
   const [replayOpen, setReplayOpen] = useState(false);
-  const [zenOpen, setZenOpen] = useState(false);
   const [fullPlayerTab, setFullPlayerTab] = useState<FullPlayerTab>("next");
   const [playlistAction, setPlaylistAction] = useState<PlaylistAction | null>(null);
   const [, setFullscreen] = useState(false);
@@ -165,7 +164,6 @@ export default function App() {
   const [preloadedID, setPreloadedID] = useState("");
   const [stream, setStream] = useState<StreamInfo | null>(null);
   const [playError, setPlayError] = useState("");
-  const [info, setInfo] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [likes, setLikes] = useState<Record<string, boolean>>({});
   const likeRevision = useRef(0);
@@ -581,6 +579,7 @@ export default function App() {
   function navigate(next: NavView) {
     setFocusedFull(false);
     setBack((previous) => [...previous, view]);
+    setForward([]);
     setView(next);
   }
   function openFullPlayer(tab?: FullPlayerTab) {
@@ -975,7 +974,7 @@ export default function App() {
       return;
     }
     radioGeneration.current++;
-    setFocusedFull(features.playerMode === "full");
+    setFocusedFull(true);
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     retry.current = 0;
     consecutiveFailures.current = 0;
@@ -1004,9 +1003,9 @@ export default function App() {
     setNonce((n) => n + 1);
   }
 
-  function pickQueue(index: number) {
+  function pickQueue(index: number, openView = false) {
     cancelFade();
-    setFocusedFull(features.playerMode === "full");
+    if (openView) setFocusedFull(true);
     radioGeneration.current++;
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     requestPlayback(true);
@@ -1211,7 +1210,7 @@ export default function App() {
   function playPlayback() {
     const a = audio.current;
     if (!currentRef.current) return;
-    setFocusedFull(features.playerMode === "full");
+    setFocusedFull(true);
     requestPlayback(true);
     retry.current = 0;
     if (nativeModeRef.current) {
@@ -2045,7 +2044,7 @@ export default function App() {
     };
   }, []);
 
-  // Global keyboard shortcuts: Space, Z (Zen Focus), Esc (exit Zen), J/L (±10s), M (mute)
+  // Global keyboard shortcuts: Space, J/L (±10s), M (mute)
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -2059,12 +2058,6 @@ export default function App() {
       if (e.code === "Space" && !target?.closest('button,[role="button"]')) {
         e.preventDefault();
         toggle();
-      } else if (e.code === "KeyZ" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        setZenOpen((prev) => !prev);
-      } else if (e.code === "Escape" && zenOpen) {
-        e.preventDefault();
-        setZenOpen(false);
       } else if (e.code === "KeyJ" && !e.ctrlKey && !e.metaKey && sourceID.current) {
         commitSeek(Math.max(0, playbackPosition() - 10));
       } else if (e.code === "KeyL" && !e.ctrlKey && !e.metaKey && sourceID.current) {
@@ -2076,7 +2069,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [playing, current, zenOpen]);
+  }, [playing, current]);
 
   function add(item: Item, nextItem: boolean) {
     setState((s) => addQueue(s, item, nextItem));
@@ -2212,7 +2205,7 @@ export default function App() {
   return (
     <div
       data-theme={features.theme}
-      className={`app-shell player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
+      className={`app-shell ${sidebarExpanded ? "sidebar-expanded" : "sidebar-collapsed"} player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
     >
       {[0, 1].map((slot) => (
         <audio
@@ -2336,36 +2329,38 @@ export default function App() {
         />
       ))}
 
-      <Sidebar
-        view={view}
-        language={features.language}
-        status={status}
-        accountSwitching={accountSwitching}
-        accountGeneration={accountGeneration}
-        onNavigate={navigate}
-        onFocusSearch={() => searchInputRef.current?.focus()}
-        onPlayPin={(item, context) => begin(item, context)}
-        onOpenReplay={() => setReplayOpen(true)}
-        onOpenSettings={() => setSettings(true)}
-        onOpenLogin={() => setLogin(true)}
-      />
-
       <Topbar
+        sidebarExpanded={sidebarExpanded}
         canBack={focusedFull || back.length > 0}
+        canForward={forward.length > 0}
         search={search}
         suggestions={suggestions}
         searchHistory={searchHistory}
-        zenOpen={zenOpen}
+        status={status}
         language={features.language}
         searchInputRef={searchInputRef}
+        onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
+        onGoHome={() => navigate(initialView)}
         onBack={() => {
           if (focusedFull) {
             setFocusedFull(false);
             return;
           }
           const prev = back[back.length - 1];
-          setBack((s) => s.slice(0, -1));
-          if (prev) setView(prev);
+          if (prev) {
+            setBack((s) => s.slice(0, -1));
+            setForward((s) => [...s, view]);
+            setView(prev);
+          }
+        }}
+        onForward={() => {
+          const nextView = forward[forward.length - 1];
+          if (nextView) {
+            setFocusedFull(false);
+            setForward((s) => s.slice(0, -1));
+            setBack((s) => [...s, view]);
+            setView(nextView);
+          }
         }}
         onSearchChange={setSearch}
         onSearchSubmit={(query) => {
@@ -2395,8 +2390,21 @@ export default function App() {
           });
           setSuggestions([]);
         }}
-        onReload={() => setReload((n) => n + 1)}
-        onToggleZen={() => setZenOpen((prev) => !prev)}
+        onOpenSettings={() => setSettings(true)}
+        onOpenAccount={() =>
+          status?.google.connected ? setSettings(true) : setLogin(true)
+        }
+      />
+
+      <Sidebar
+        view={view}
+        expanded={sidebarExpanded}
+        language={features.language}
+        onNavigate={navigate}
+        onOpenReplay={() => {
+          setFocusedFull(false);
+          setReplayOpen(true);
+        }}
       />
 
       <main className={`main-content ${focusedFull ? "is-full-player" : ""}`}>
@@ -2442,8 +2450,7 @@ export default function App() {
             readyState={audio.current?.readyState ?? 0}
             bufferedSeconds={bufferedAheadSeconds()}
             seek={commitSeek}
-            onBack={() => setFocusedFull(false)}
-            onPick={pickQueue}
+            onPick={(idx) => pickQueue(idx, true)}
             onMoveQueue={(from, to) => setState((s) => moveQueue(s, from, to))}
             onClearQueue={() => {
               requestPlayback(false);
@@ -2455,119 +2462,107 @@ export default function App() {
               setState((s) => ({ ...s, autoplay: checked }))
             }
             onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
-            onFullscreen={toggleFullscreen}
-            onOpenZen={() => setZenOpen(true)}
             renderTrackMenu={renderTrackMenu}
             reduceMotion={features.reduceMotion}
             language={features.language}
           />
         ) : (
-          <>
-            {current && features.playerMode === "full" && (
-              <Button
-                variant="default"
-                size="xs"
-                className="reopen-full-player"
-                onClick={() => setFocusedFull(true)}
-              >
-                Buka pemutar penuh · {current.title}
-              </Button>
-            )}
-            <CatalogContent
-              view={view}
-              page={page}
-              loading={loading}
-              pageError={pageError}
-              status={status}
-              features={features}
-              current={current}
-              currentLiked={currentLiked}
-              playing={playing}
-              artwork={artworkResult}
-              stream={stream}
-              nativeMode={nativeMode}
-              meteredBlocked={meteredBlocked}
-              canEditAccount={canEditAccount}
-              busy={busy}
-              libraryTab={libraryTab}
-              sortBy={sortBy}
-              layout={layout}
-              onBegin={begin}
-              onBrowseShelf={(shelf: Shelf) =>
-                navigate({
-                  type: "browse",
-                  id: shelf.browseId,
-                  title: shelf.title,
-                  params: shelf.params,
-                })
-              }
-              onTogglePlay={toggle}
-              onLikeCurrent={() => {
-                if (current) void like(current);
-              }}
-              onOpenZen={() => setZenOpen(true)}
-              onOpenLogin={() => setLogin(true)}
-              onReload={() => setReload((n) => n + 1)}
-              onLoadMore={() => {
-                if (!page?.continuation) return;
-                void perform("more", async () => {
-                  const token = page.continuation!;
-                  const owner = catalogRequest.current;
-                  if (!owner || owner.signal.aborted) return;
-                  let continuation: Page;
-                  try {
-                    continuation = await api<Page>(
-                      `continue?endpoint=${view.type === "search" ? "search" : "browse"}&token=${encodeURIComponent(token)}`,
-                      undefined,
-                      undefined,
-                      owner.signal,
-                    );
-                  } catch (error) {
-                    if (owner.signal.aborted || catalogRequest.current !== owner)
-                      return;
-                    throw error;
-                  }
-                  setPage((previous) =>
-                    !owner.signal.aborted &&
-                    catalogRequest.current === owner &&
-                    previous?.continuation === token
-                      ? {
-                          ...previous,
-                          continuation: continuation.continuation,
-                          items: appendCatalogItems(
-                            previous.items,
-                            continuation.items,
-                          ),
-                          shelves: [...previous.shelves, ...continuation.shelves],
-                        }
-                      : previous,
+          <CatalogContent
+            view={view}
+            page={page}
+            loading={loading}
+            pageError={pageError}
+            status={status}
+            features={features}
+            current={current}
+            currentLiked={currentLiked}
+            playing={playing}
+            artwork={artworkResult}
+            stream={stream}
+            nativeMode={nativeMode}
+            meteredBlocked={meteredBlocked}
+            canEditAccount={canEditAccount}
+            accountSwitching={accountSwitching}
+            accountGeneration={accountGeneration}
+            busy={busy}
+            libraryTab={libraryTab}
+            sortBy={sortBy}
+            layout={layout}
+            onBegin={begin}
+            onBrowseShelf={(shelf: Shelf) =>
+              navigate({
+                type: "browse",
+                id: shelf.browseId,
+                title: shelf.title,
+                params: shelf.params,
+              })
+            }
+            onTogglePlay={toggle}
+            onLikeCurrent={() => {
+              if (current) void like(current);
+            }}
+            onOpenLogin={() => setLogin(true)}
+            onReload={() => setReload((n) => n + 1)}
+            onLoadMore={() => {
+              if (!page?.continuation) return;
+              void perform("more", async () => {
+                const token = page.continuation!;
+                const owner = catalogRequest.current;
+                if (!owner || owner.signal.aborted) return;
+                let continuation: Page;
+                try {
+                  continuation = await api<Page>(
+                    `continue?endpoint=${view.type === "search" ? "search" : "browse"}&token=${encodeURIComponent(token)}`,
+                    undefined,
+                    undefined,
+                    owner.signal,
                   );
-                });
-              }}
-              onCreatePlaylist={() => setPlaylistAction({ kind: "create" })}
-              onSearchKind={(kind) => setView((s) => ({ ...s, kind }))}
-              onLibraryTab={(tab) => {
-                const selected = tab || "playlists";
-                setLibraryTab(selected);
-                const ids: Record<string, string> = {
-                  playlists: "FEmusic_liked_playlists",
-                  songs: "VLLM",
-                  albums: "FEmusic_liked_albums",
-                  artists: "FEmusic_library_corpus_track_artists",
-                };
-                setView((s) => ({ ...s, id: ids[selected] }));
-              }}
-              onSortChange={setSortBy}
-              onLayoutChange={setLayout}
-              renderTrackMenu={renderTrackMenu}
-            />
-          </>
+                } catch (error) {
+                  if (owner.signal.aborted || catalogRequest.current !== owner)
+                    return;
+                  throw error;
+                }
+                setPage((previous) =>
+                  !owner.signal.aborted &&
+                  catalogRequest.current === owner &&
+                  previous?.continuation === token
+                    ? {
+                        ...previous,
+                        continuation: continuation.continuation,
+                        items: appendCatalogItems(
+                          previous.items,
+                          continuation.items,
+                        ),
+                        shelves: [...previous.shelves, ...continuation.shelves],
+                      }
+                    : previous,
+                );
+              });
+            }}
+            onCreatePlaylist={() => setPlaylistAction({ kind: "create" })}
+            onSearchKind={(kind) => setView((s) => ({ ...s, kind }))}
+            onLibraryTab={(tab) => {
+              const selected = tab || "playlists";
+              setLibraryTab(selected);
+              const ids: Record<string, string> = {
+                playlists: "FEmusic_liked_playlists",
+                songs: "VLLM",
+                albums: "FEmusic_liked_albums",
+                artists: "FEmusic_library_corpus_track_artists",
+              };
+              setView((s) => ({ ...s, id: ids[selected] }));
+            }}
+            onSortChange={setSortBy}
+            onLayoutChange={setLayout}
+            renderTrackMenu={renderTrackMenu}
+          />
         )}
       </main>
 
       <PlayerDock
         current={current}
         artworkUrl={artworkResult?.albumArtworkUrl}
+        artworkYear={artworkResult?.year}
         currentLiked={currentLiked}
         canLike={Boolean(status?.google.connected && busy !== "like")}
         ready={ready}
@@ -2582,13 +2577,9 @@ export default function App() {
         nativeMode={nativeMode}
         nativeStatus={nativeStatus}
         playerOpen={focusedFull}
-        activePlayerTab={fullPlayerTab}
-        infoOpen={info}
-        zenOpen={zenOpen}
         playError={playError}
         language={features.language}
-        onOpenPlayer={() => setFocusedFull((open) => !open)}
-        onOpenQueue={() => openFullPlayer("next")}
+        onTogglePlayer={() => setFocusedFull((open) => !open)}
         onLike={() => {
           if (current) void like(current);
         }}
@@ -2616,46 +2607,20 @@ export default function App() {
         onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
         onStop={stopPlayback}
         onFullscreen={toggleFullscreen}
-        onOpenLyrics={() => openFullPlayer("lyrics")}
-        onOpenInfo={() => setInfo(true)}
-        onOpenZen={() => setZenOpen(true)}
+        onOpenTelemetry={() => openFullPlayer("telemetry")}
+        onAddToPlaylist={() => {
+          if (current) void choosePlaylist(current);
+        }}
         onVolumeChange={(v) => setState((s) => ({ ...s, volume: v }))}
         onToggleMute={() =>
           setState((s) => ({ ...s, volume: s.volume ? 0 : 0.7 }))
         }
-        onOpenSettings={() => setSettings(true)}
         onRetryPlay={() => {
           requestPlayback(true);
           retry.current = 0;
           setNonce((n) => n + 1);
         }}
         onDismissError={() => setPlayError("")}
-      />
-
-      <ZenFocusOverlay
-        open={zenOpen}
-        item={current}
-        artwork={artworkResult}
-        stream={stream}
-        nativeMode={nativeMode}
-        playing={playing}
-        liked={currentLiked}
-        canLike={Boolean(status?.google.connected && busy !== "like")}
-        hasSource={!!sourceID.current}
-        meteredBlocked={meteredBlocked}
-        reduceMotion={features.reduceMotion}
-        language={features.language}
-        onClose={() => setZenOpen(false)}
-        onTogglePlay={toggle}
-        onPrevious={previous}
-        onNext={() => {
-          requestPlayback(true);
-          void next();
-        }}
-        onLike={() => {
-          if (current) void like(current);
-        }}
-        onSeek={commitSeek}
       />
 
       {playlistAction && canEditAccount && (
@@ -2764,27 +2729,6 @@ export default function App() {
           />
         </Suspense>
       )}
-
-      <Dialog
-        open={info}
-        onClose={() => setInfo(false)}
-        title="Informasi audio"
-        size="sm"
-      >
-        <AudioTelemetry
-          current={current}
-          stream={stream}
-          nativeMode={nativeMode}
-          nativeStatus={nativeStatus}
-          volume={state.volume}
-          buffering={buffering}
-          resolving={resolving}
-          readyState={audio.current?.readyState ?? 0}
-          bufferedSeconds={bufferedAheadSeconds()}
-          language={features.language}
-          onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
-        />
-      </Dialog>
 
       <PlaylistPickerModal
         target={playlistTarget}
