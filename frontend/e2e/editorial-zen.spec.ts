@@ -9,8 +9,7 @@ const SILENCE_MP3_DATA_URL = `data:audio/mpeg;base64,${readFileSync(
 ).toString("base64")}`;
 
 const ARTIFACT_DIR =
-  process.env.YTMD_SCREENSHOT_DIR ||
-  "/home/fizray/.gemini/antigravity/brain/3c7365a8-4981-45c5-acca-52f9d1ee0c9e";
+  process.env.YTMD_SCREENSHOT_DIR || path.resolve("../artifacts");
 
 function svgCover(bg: string, accent: string, label: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="560" height="560" viewBox="0 0 560 560">
@@ -389,17 +388,22 @@ async function installEditorialFixture(
   };
 }
 
-test("verifies YTM clean layout, minimized sidebar, auto Full View, simple bottom bar, and captures 5 screenshots", async ({ page }) => {
+test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger, auto Full View, simple bottom bar", async ({ page }) => {
   await installEditorialFixture(page, { theme: "dark", language: "en" });
   await page.addInitScript(() => localStorage.removeItem("ytmusic.native-exclusive"));
   await page.goto("/");
 
-  // Initial paused restore stays on Home browse with minimized left rail
-  await expect(page.locator(".editorial-hero-title")).toHaveText("Klangfarbenstudie IV");
+  // Initial paused restore stays on Home browse straight into horizontal shelves (no EditorialHero or page-heading)
+  await expect(page.locator(".shelf-carousel").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Heavy Rotation" })).toBeVisible();
+  await expect(page.locator(".editorial-hero")).toHaveCount(0);
+  await expect(page.locator(".page-heading")).toHaveCount(0);
+  await expect(page.locator(".topbar-menu-btn")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Toggle sidebar|Alihkan sidebar/i })).toHaveCount(0);
   await expect(page.locator(".brand-name")).toHaveText("ytmd");
   await expect(page.locator(".full-player-screen")).toHaveCount(0);
 
-  // Verify Sidebar is minimized (72px) and has ONLY Home, Explore, Library, Replay
+  // Verify Sidebar is permanently locked at 72px with ONLY Home, Explore, Library, Replay
   const sidebarAudit = await page.evaluate(() => {
     const sidebar = document.querySelector(".sidebar")!;
     const navButtons = [...sidebar.querySelectorAll(".nav-link")].map((b) =>
@@ -407,14 +411,14 @@ test("verifies YTM clean layout, minimized sidebar, auto Full View, simple botto
     );
     return {
       width: Math.round(sidebar.getBoundingClientRect().width),
-      collapsed: sidebar.classList.contains("is-collapsed"),
+      hasExpandedClass: sidebar.classList.contains("is-expanded"),
       navButtons,
       hasCollection: !!sidebar.querySelector(".collection-link"),
       hasListenAgain: !!sidebar.querySelector(".listen-again-sidebar"),
     };
   });
   expect(sidebarAudit.width).toBe(72);
-  expect(sidebarAudit.collapsed).toBe(true);
+  expect(sidebarAudit.hasExpandedClass).toBe(false);
   expect(sidebarAudit.navButtons).toEqual(["Home", "Explore", "Library", "Replay"]);
   expect(sidebarAudit.hasCollection).toBe(false);
   expect(sidebarAudit.hasListenAgain).toBe(false);
@@ -456,28 +460,14 @@ test("verifies YTM clean layout, minimized sidebar, auto Full View, simple botto
   expect(barAudit.topbarBlur).toBe("none");
   expect(barAudit.hasExclusiveSwitchInBar).toBe(false);
 
-  // 4) Capture Home browse view with minimized left rail & simple bottom bar
+  // 1) Capture Home browse view (no EditorialHero, no burger button, locked 72px rail straight into shelves)
   await page.screenshot({
-    path: path.join(ARTIFACT_DIR, "ytm-home-minimized-rail.png"),
+    path: path.join(ARTIFACT_DIR, "ytm-home-trimmed.png"),
     animations: "disabled",
   });
 
-  // 5) Toggle hamburger to expand sidebar on Home and capture screenshot
-  await page.getByRole("button", { name: "Toggle sidebar" }).click();
-  await expect(page.locator(".sidebar")).toHaveClass(/is-expanded/);
-  const expandedWidth = await page.locator(".sidebar").evaluate((el) => Math.round(el.getBoundingClientRect().width));
-  expect(expandedWidth).toBeGreaterThanOrEqual(200);
-  await page.screenshot({
-    path: path.join(ARTIFACT_DIR, "ytm-home-expanded-sidebar.png"),
-    animations: "disabled",
-  });
-
-  // Collapse sidebar back to default minimized rail
-  await page.getByRole("button", { name: "Toggle sidebar" }).click();
-  await expect(page.locator(".sidebar")).toHaveClass(/is-collapsed/);
-
-  // Playing a song automatically enters Full View (NOT OS fullscreen!)
-  await page.locator(".editorial-hero-fab").click();
+  // Playing the restored track automatically enters Full View (NOT OS fullscreen!)
+  await page.getByRole("button", { name: "Putar", exact: true }).click();
   await expect(page.locator(".full-player-screen")).toBeVisible();
   expect(await page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
   await expect(page.locator(".full-player-nav")).toHaveCount(0);
@@ -502,40 +492,32 @@ test("verifies YTM clean layout, minimized sidebar, auto Full View, simple botto
   expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(320);
   expect(playerRectAudit.artHeight).toBe(playerRectAudit.artWidth);
 
-  // 1) Capture Full View (UP NEXT tab active)
+  // 2) Capture Full View (UP NEXT tab active, no burger button, locked 72px left rail, clean 68px bottom bar)
   await page.screenshot({
     path: path.join(ARTIFACT_DIR, "ytm-fullview-upnext.png"),
     animations: "disabled",
   });
 
-  // 2) Switch to LYRICS tab and capture Full View (LYRICS tab active)
+  // Switch to LYRICS tab
   const lyricsTab = page.locator(".full-player-screen").getByRole("tab", { name: "Lyrics" });
   await lyricsTab.click();
   await expect(lyricsTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Silence")).toBeVisible();
-  await page.screenshot({
-    path: path.join(ARTIFACT_DIR, "ytm-fullview-lyrics.png"),
-    animations: "disabled",
-  });
 
-  // 3) Switch to TELEMETRY tab, enable Exclusive output to show real WASAPI stats, and capture
+  // Switch to TELEMETRY tab, enable Exclusive output to verify real WASAPI stats
   const telemetryTab = page.locator(".full-player-screen").getByRole("tab", { name: "Telemetry" });
   await telemetryTab.click();
   await expect(telemetryTab).toHaveAttribute("aria-selected", "true");
   await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
   await expect(page.getByText("Active (WASAPI Exclusive)")).toBeVisible();
   await expect(page.getByText("PCM16 stereo 48000 Hz")).toBeVisible();
-  await page.screenshot({
-    path: path.join(ARTIFACT_DIR, "ytm-fullview-telemetry.png"),
-    animations: "disabled",
-  });
   await page.getByRole("switch", { name: "Exclusive output" }).click({ force: true });
   await expect(page.getByRole("switch", { name: "Exclusive output" })).not.toBeChecked();
 
   // Clicking chevron ▾ closes Full View back to browsing; clicking ▴ re-opens it
   await page.getByRole("button", { name: "Close full player" }).click();
   await expect(page.locator(".full-player-screen")).toHaveCount(0);
-  await expect(page.locator(".editorial-hero-title")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Heavy Rotation" })).toBeVisible();
 
   await page.getByRole("button", { name: "Open full player" }).click();
   await expect(page.locator(".full-player-screen")).toBeVisible();

@@ -3,7 +3,6 @@ import {
   ChevronLeft,
   ChevronRight,
   LogIn,
-  Menu as MenuIcon,
   Play,
   Search,
   Settings,
@@ -15,7 +14,6 @@ import { t } from "../i18n";
 import type { Status } from "../types";
 
 export type TopbarProps = {
-  sidebarExpanded: boolean;
   canBack: boolean;
   canForward: boolean;
   search: string;
@@ -24,7 +22,6 @@ export type TopbarProps = {
   status: Status | null;
   language: string;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
-  onToggleSidebar: () => void;
   onGoHome: () => void;
   onBack: () => void;
   onForward: () => void;
@@ -37,7 +34,6 @@ export type TopbarProps = {
 };
 
 export function Topbar({
-  sidebarExpanded,
   canBack,
   canForward,
   search,
@@ -46,7 +42,6 @@ export function Topbar({
   status,
   language,
   searchInputRef,
-  onToggleSidebar,
   onGoHome,
   onBack,
   onForward,
@@ -68,29 +63,17 @@ export function Topbar({
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <div className="topbar-brand-cluster">
-          <button
-            type="button"
-            className="topbar-menu-btn"
-            aria-label={en ? "Toggle sidebar" : "Alihkan sidebar"}
-            aria-expanded={sidebarExpanded}
-            onClick={onToggleSidebar}
-          >
-            <MenuIcon size={20} strokeWidth={1.85} />
-          </button>
-
-          <button
-            type="button"
-            className="brand"
-            aria-label="ytmd Home"
-            onClick={onGoHome}
-          >
-            <span className="brand-symbol" aria-hidden="true">
-              <Play size={12} fill="currentColor" />
-            </span>
-            <span className="brand-name">ytmd</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          className="brand"
+          aria-label="ytmd Home"
+          onClick={onGoHome}
+        >
+          <span className="brand-symbol" aria-hidden="true">
+            <Play size={12} fill="currentColor" />
+          </span>
+          <span className="brand-name">ytmd</span>
+        </button>
 
         <div className="topbar-search">
           <form

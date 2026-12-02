@@ -41,7 +41,7 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page
-    .getByRole("heading", { name: "Temukan alunan berikutnya." })
+    .getByRole("heading", { name: "Musikmu, tetap terhubung." })
     .waitFor({ timeout: 15000 });
   await page
     .getByRole("textbox", { name: "Cari musik" })

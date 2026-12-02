@@ -11,14 +11,13 @@ import {
   Shuffle,
 } from "lucide-react";
 import { Cover } from "./Cover";
-import { EditorialHero } from "./EditorialHero";
 import { AccountPins } from "../AccountPins";
 import { ShelfCarousel } from "../ShelfCarousel";
 import { Button, SegmentedControl, Select, Spinner, Tabs, TabsList, Tab } from "../ui";
 import { time } from "../queue";
 import { t } from "../i18n";
 import type { NavView } from "./Sidebar";
-import type { ArtworkResult, Features, Item, Page, Shelf, Status, StreamInfo } from "../types";
+import type { Features, Item, Page, Shelf, Status } from "../types";
 
 const isMusicVideo = (item: Item) =>
   /MUSIC_VIDEO_TYPE_(OMV|UGC)|official.?video|user.?generated.?video/i.test(
@@ -33,12 +32,7 @@ export type CatalogContentProps = {
   status: Status | null;
   features: Features;
   current?: Item;
-  currentLiked: boolean;
   playing: boolean;
-  artwork: ArtworkResult | null;
-  stream: StreamInfo | null;
-  nativeMode: boolean;
-  meteredBlocked: boolean;
   canEditAccount: boolean;
   accountSwitching: boolean;
   accountGeneration: number;
@@ -48,8 +42,6 @@ export type CatalogContentProps = {
   layout: string;
   onBegin: (item: Item, context: Item[], mix?: boolean) => void;
   onBrowseShelf: (shelf: Shelf) => void;
-  onTogglePlay: () => void;
-  onLikeCurrent: () => void;
   onOpenLogin: () => void;
   onReload: () => void;
   onLoadMore: () => void;
@@ -69,12 +61,7 @@ export function CatalogContent({
   status,
   features,
   current,
-  currentLiked,
   playing,
-  artwork,
-  stream,
-  nativeMode,
-  meteredBlocked,
   canEditAccount,
   accountSwitching,
   accountGeneration,
@@ -84,8 +71,6 @@ export function CatalogContent({
   layout,
   onBegin,
   onBrowseShelf,
-  onTogglePlay,
-  onLikeCurrent,
   onOpenLogin,
   onReload,
   onLoadMore,
@@ -229,44 +214,17 @@ export function CatalogContent({
     ));
   }
 
-  // Pick a featured recording for Home editorial hero: active track or first song on Home
-  const heroItem =
-    view.type === "home"
-      ? current ||
-        page?.shelves.flatMap((s) => s.items).find((i) => i.kind === "song") ||
-        page?.items.find((i) => i.kind === "song")
-      : undefined;
-
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <span className="editorial-page-kicker">
-            {view.type === "home"
-              ? "YTMD · EDITION"
-              : view.type.toUpperCase()}
-          </span>
-          <h1>
-            {view.type === "home"
-              ? status?.google.connected
-                ? features.language === "en"
-                  ? "Curated for you"
-                  : "Musik untukmu"
-                : features.language === "en"
-                  ? "Discover your next listening session."
-                  : "Temukan alunan berikutnya."
-              : view.title}
-          </h1>
-          <p>
-            {view.type === "home"
-              ? status?.google.connected
-                ? features.language === "en"
-                  ? `Welcome back, ${status.google.name}.`
-                  : `Selamat datang, ${status.google.name}.`
-                : features.language === "en"
-                  ? "Start with what moves you. Let the rest flow."
-                  : "Mulai dari yang kamu suka. Sisanya, biarkan mengalir."
-              : view.type === "search"
+      {view.type !== "home" && (
+        <div className="page-heading">
+          <div>
+            <span className="editorial-page-kicker">
+              {view.type.toUpperCase()}
+            </span>
+            <h1>{view.title}</h1>
+            <p>
+              {view.type === "search"
                 ? features.language === "en"
                   ? `Results for “${view.query}”`
                   : `Hasil untuk “${view.query}”`
@@ -281,94 +239,72 @@ export function CatalogContent({
                     : features.language === "en"
                       ? "Choose a track to start listening."
                       : "Pilih lagu untuk mulai mendengarkan."}
-          </p>
-        </div>
-
-        {isCollection && page?.items.some((i) => i.kind === "song") && (
-          <div className="ui-row-xs">
-            <Button
-              variant="primary"
-              size="sm"
-              leftSection={<Play size={15} fill="currentColor" />}
-              onClick={() => {
-                const first = page.items.find((i) => i.kind === "song");
-                if (first) onBegin(first, page.items);
-              }}
-            >
-              Putar
-            </Button>
-            <Button
-              variant="default"
-              size="sm"
-              leftSection={<Shuffle size={15} />}
-              onClick={() => {
-                const first = page.items.find((i) => i.kind === "song");
-                if (first) onBegin(first, page.items, true);
-              }}
-            >
-              Putar acak
-            </Button>
+            </p>
           </div>
-        )}
 
-        {view.type === "library" && (
-          <div className="ui-row-wrap">
-            {libraryTab === "playlists" && (
+          {isCollection && page?.items.some((i) => i.kind === "song") && (
+            <div className="ui-row-xs">
               <Button
                 variant="primary"
                 size="sm"
-                disabled={!canEditAccount}
-                onClick={onCreatePlaylist}
+                leftSection={<Play size={15} fill="currentColor" />}
+                onClick={() => {
+                  const first = page.items.find((i) => i.kind === "song");
+                  if (first) onBegin(first, page.items);
+                }}
               >
-                {t(features.language, "createPlaylist")}
+                Putar
               </Button>
-            )}
-            <Select
-              aria-label="Urutkan koleksi"
-              data={[
-                { value: "title", label: "Judul" },
-                { value: "artist", label: "Artis" },
-                { value: "album", label: "Album" },
-              ]}
-              value={sortBy}
-              onChange={(v) => v && onSortChange(v)}
-              style={{ width: 120 }}
-            />
-            <Select
-              aria-label="Tata letak koleksi"
-              data={[
-                { value: "list", label: "Daftar" },
-                { value: "grid", label: "Grid" },
-              ]}
-              value={layout}
-              onChange={(v) => v && onLayoutChange(v)}
-              style={{ width: 112 }}
-            />
-          </div>
-        )}
-      </div>
+              <Button
+                variant="default"
+                size="sm"
+                leftSection={<Shuffle size={15} />}
+                onClick={() => {
+                  const first = page.items.find((i) => i.kind === "song");
+                  if (first) onBegin(first, page.items, true);
+                }}
+              >
+                Putar acak
+              </Button>
+            </div>
+          )}
 
-      {view.type === "home" && heroItem && !loading && !pageError && (
-        <EditorialHero
-          item={heroItem}
-          playing={current?.id === heroItem.id && playing}
-          liked={current?.id === heroItem.id ? currentLiked : Boolean(heroItem.liked)}
-          canLike={Boolean(status?.google.connected && current?.id === heroItem.id && busy !== "like")}
-          artwork={current?.id === heroItem.id ? artwork : null}
-          stream={current?.id === heroItem.id ? stream : null}
-          nativeMode={nativeMode}
-          meteredBlocked={meteredBlocked}
-          reduceMotion={features.reduceMotion}
-          language={features.language}
-          onPlayToggle={() => {
-            if (current?.id === heroItem.id) {
-              onTogglePlay();
-            } else {
-              onBegin(heroItem, [heroItem]);
-            }
-          }}
-          onLike={onLikeCurrent}
-        />
+          {view.type === "library" && (
+            <div className="ui-row-wrap">
+              {libraryTab === "playlists" && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!canEditAccount}
+                  onClick={onCreatePlaylist}
+                >
+                  {t(features.language, "createPlaylist")}
+                </Button>
+              )}
+              <Select
+                aria-label="Urutkan koleksi"
+                data={[
+                  { value: "title", label: "Judul" },
+                  { value: "artist", label: "Artis" },
+                  { value: "album", label: "Album" },
+                ]}
+                value={sortBy}
+                onChange={(v) => v && onSortChange(v)}
+                style={{ width: 120 }}
+              />
+              <Select
+                aria-label="Tata letak koleksi"
+                data={[
+                  { value: "list", label: "Daftar" },
+                  { value: "grid", label: "Grid" },
+                ]}
+                value={layout}
+                onChange={(v) => v && onLayoutChange(v)}
+                style={{ width: 112 }}
+              />
+            </div>
+          )}
+        </div>
       )}
 
       {view.type === "home" && !status?.google.connected && (

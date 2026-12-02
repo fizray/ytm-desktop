@@ -91,7 +91,6 @@ export default function App() {
   const [view, setView] = useState<NavView>(initialView);
   const [back, setBack] = useState<NavView[]>([]);
   const [forward, setForward] = useState<NavView[]>([]);
-  const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [page, setPage] = useState<Page | null>(null);
   const catalogRequest = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2205,7 +2204,7 @@ export default function App() {
   return (
     <div
       data-theme={features.theme}
-      className={`app-shell ${sidebarExpanded ? "sidebar-expanded" : "sidebar-collapsed"} player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
+      className={`app-shell player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
     >
       {[0, 1].map((slot) => (
         <audio
@@ -2330,7 +2329,6 @@ export default function App() {
       ))}
 
       <Topbar
-        sidebarExpanded={sidebarExpanded}
         canBack={focusedFull || back.length > 0}
         canForward={forward.length > 0}
         search={search}
@@ -2339,7 +2337,6 @@ export default function App() {
         status={status}
         language={features.language}
         searchInputRef={searchInputRef}
-        onToggleSidebar={() => setSidebarExpanded((prev) => !prev)}
         onGoHome={() => navigate(initialView)}
         onBack={() => {
           if (focusedFull) {
@@ -2398,7 +2395,6 @@ export default function App() {
 
       <Sidebar
         view={view}
-        expanded={sidebarExpanded}
         language={features.language}
         onNavigate={navigate}
         onOpenReplay={() => {
@@ -2475,12 +2471,7 @@ export default function App() {
             status={status}
             features={features}
             current={current}
-            currentLiked={currentLiked}
             playing={playing}
-            artwork={artworkResult}
-            stream={stream}
-            nativeMode={nativeMode}
-            meteredBlocked={meteredBlocked}
             canEditAccount={canEditAccount}
             accountSwitching={accountSwitching}
             accountGeneration={accountGeneration}
@@ -2497,10 +2488,6 @@ export default function App() {
                 params: shelf.params,
               })
             }
-            onTogglePlay={toggle}
-            onLikeCurrent={() => {
-              if (current) void like(current);
-            }}
             onOpenLogin={() => setLogin(true)}
             onReload={() => setReload((n) => n + 1)}
             onLoadMore={() => {

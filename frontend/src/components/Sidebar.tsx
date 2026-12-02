@@ -13,7 +13,6 @@ export type NavView = {
 
 export type SidebarProps = {
   view: NavView;
-  expanded: boolean;
   language: string;
   onNavigate: (next: NavView) => void;
   onOpenReplay: () => void;
@@ -21,7 +20,6 @@ export type SidebarProps = {
 
 export function Sidebar({
   view,
-  expanded,
   language,
   onNavigate,
   onOpenReplay,
@@ -48,10 +46,7 @@ export function Sidebar({
   ];
 
   return (
-    <aside
-      className={`sidebar ${expanded ? "is-expanded" : "is-collapsed"}`}
-      aria-label="Sidebar"
-    >
+    <aside className="sidebar" aria-label="Sidebar">
       <nav aria-label="Navigasi utama">
         {navItems.map((link) => (
           <button

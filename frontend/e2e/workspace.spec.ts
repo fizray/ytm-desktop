@@ -33,7 +33,7 @@ test("custom workspace uses real search and keeps queue paused across reload", a
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Temukan alunan berikutnya." }),
+    page.getByRole("heading", { name: "Musikmu, tetap terhubung." }),
   ).toBeVisible();
   await expect(page.locator("iframe")).toHaveCount(0);
   await page.getByRole("textbox", { name: "Cari musik" }).fill("Radiohead");
