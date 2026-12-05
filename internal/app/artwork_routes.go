@@ -163,7 +163,7 @@ func (b *Backend) registerArtworkRoutes(mux *http.ServeMux) {
 			failure(w, 400, errors.New("artwork lookup metadata invalid"))
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		result, statuses := b.Artwork.Lookup(ctx, q)
 		jsonOut(w, map[string]any{

@@ -8,6 +8,10 @@ const SILENCE_MP3_DATA_URL = `data:audio/mpeg;base64,${readFileSync(
   new URL("./fixtures/silence.mp3", import.meta.url),
 ).toString("base64")}`;
 
+const MOTION_WEBM_BYTES = readFileSync(
+  new URL("./fixtures/motion-sample.webm", import.meta.url),
+);
+
 const ARTIFACT_DIR =
   process.env.YTMD_SCREENSHOT_DIR || path.resolve("../artifacts");
 
@@ -68,7 +72,12 @@ const tracks = [
 
 async function installEditorialFixture(
   page: import("@playwright/test").Page,
-  opts?: { theme?: "dark" | "oled" | "light"; language?: "en" | "id" },
+  opts?: {
+    theme?: "dark" | "oled" | "light";
+    language?: "en" | "id";
+    motionUrl?: string;
+    colors?: Record<string, string>;
+  },
 ) {
   let theme = opts?.theme ?? "dark";
   let spotifyConnected = false;
@@ -239,6 +248,10 @@ async function installEditorialFixture(
         json: {
           result: {
             albumArtworkUrl: tracks[0].thumbnail,
+            ...(opts?.motionUrl
+              ? { motionUrl: opts.motionUrl, motionStatus: "available" }
+              : {}),
+            ...(opts?.colors ? { colors: opts.colors } : {}),
             year: 2024,
             genres: ["Modern Classical", "Ambient"],
           },
@@ -472,13 +485,17 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
     const topbar = document.querySelector(".topbar")!.getBoundingClientRect();
     const playerBar = document.querySelector(".player-bar")!.getBoundingClientRect();
     const main = document.querySelector(".main-content")!.getBoundingClientRect();
-    const screen = document.querySelector(".full-player-screen")!.getBoundingClientRect();
-    const art = document.querySelector(".full-art")!.getBoundingClientRect();
+    const screenEl = document.querySelector(".full-player-screen")!;
+    const screen = screenEl.getBoundingClientRect();
+    const artEl = document.querySelector(".full-art")!;
+    const art = artEl.getBoundingClientRect();
+    const artStyle = getComputedStyle(artEl);
     const panel = document.querySelector(".full-player-panel")!;
     const panelRect = panel.getBoundingClientRect();
     const panelStyle = getComputedStyle(panel);
     return {
       isFullActive: shell.classList.contains("is-full-player-active"),
+      isMotionActive: screenEl.classList.contains("is-motion-active"),
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
       sidebarRight: Math.round(sidebar.right),
@@ -494,8 +511,12 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
       artWidth: Math.round(art.width),
       artHeight: Math.round(art.height),
       artLeft: Math.round(art.left),
+      artRight: Math.round(art.right),
       artTop: Math.round(art.top),
       artBottom: Math.round(art.bottom),
+      artRadius: parseFloat(artStyle.borderTopLeftRadius),
+      artMaskImage: artStyle.maskImage || artStyle.webkitMaskImage || "none",
+      panelLeft: Math.round(panelRect.left),
       panelRadius: parseFloat(panelStyle.borderTopLeftRadius),
       panelRightGap: Math.round(screen.right - panelRect.right),
       panelTop: Math.round(panelRect.top),
@@ -503,21 +524,26 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
     };
   });
   expect(playerRectAudit.isFullActive).toBe(true);
+  expect(playerRectAudit.isMotionActive).toBe(false);
   // Sidebar slides off-canvas (0 layout width) when Full Player is active
   expect(playerRectAudit.sidebarRight).toBeLessThanOrEqual(0);
-  // Full-player screen & artwork bleed edge-to-edge behind topbar and bottom player bar
+  // Full-player screen & ambient backdrop span edge-to-edge behind topbar and bottom player bar
   expect(playerRectAudit.screenLeft).toBe(0);
   expect(playerRectAudit.screenTop).toBe(0);
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.innerWidth);
   expect(playerRectAudit.screenBottom).toBe(playerRectAudit.innerHeight);
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.mainWidth);
   expect(playerRectAudit.screenTop).toBe(playerRectAudit.mainTop);
-  expect(playerRectAudit.artLeft).toBe(0);
-  expect(playerRectAudit.artTop).toBe(0);
-  expect(playerRectAudit.artBottom).toBe(playerRectAudit.innerHeight);
-  expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(
-    Math.round(playerRectAudit.screenWidth * 0.6),
-  );
+  // Static artwork mode displays a crisp centered square cover (YouTube Music style, NOT zoomed full-bleed)
+  expect(Math.abs(playerRectAudit.artWidth - playerRectAudit.artHeight)).toBeLessThanOrEqual(1);
+  expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(320);
+  expect(playerRectAudit.artWidth).toBeLessThanOrEqual(500);
+  expect(playerRectAudit.artLeft).toBeGreaterThan(40);
+  expect(playerRectAudit.artRight).toBeLessThan(playerRectAudit.panelLeft - 16);
+  expect(playerRectAudit.artTop).toBeGreaterThanOrEqual(playerRectAudit.topbarBottom);
+  expect(playerRectAudit.artBottom).toBeLessThanOrEqual(playerRectAudit.playerBarTop);
+  expect(playerRectAudit.artRadius).toBe(8);
+  expect(playerRectAudit.artMaskImage).toBe("none");
   // Floating translucent rounded right panel cleanly inset below topbar and above player bar
   expect(playerRectAudit.panelRadius).toBeGreaterThanOrEqual(16);
   expect(playerRectAudit.panelRightGap).toBeGreaterThanOrEqual(12);
@@ -643,4 +669,91 @@ test("wires Spotify Canvas connect/disconnect and gates read-only playlists", as
   await expect(page.getByRole("menuitem", { name: "Move up in playlist" })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "Move down in playlist" })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "Hapus dari playlist" })).toHaveCount(0);
+});
+
+test("verifies active animated artwork full-bleed mode, curved radial blur mask, and hover brightness", async ({ page }) => {
+  await page.route("**/fixtures/motion-sample.webm", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "video/webm",
+      body: MOTION_WEBM_BYTES,
+    }),
+  );
+  await installEditorialFixture(page, {
+    theme: "dark",
+    language: "en",
+    motionUrl: "http://127.0.0.1:5173/fixtures/motion-sample.webm",
+    colors: { background: "#0d1f24", key: "#22b8a6" },
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Putar", exact: true }).click();
+  await expect(page.locator(".full-player-screen.is-motion-active")).toBeVisible();
+  await expect(page.locator('.full-art-motion[data-ready="true"]')).toBeVisible();
+  await expect(page.locator('.full-player-backdrop-motion[data-ready="true"]')).toBeVisible();
+
+  // Wait for motion foreground and living blurred backdrop opacity transitions to settle
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        artOpacity: parseFloat(getComputedStyle(document.querySelector(".full-art-motion")!).opacity),
+        backdropOpacity: parseFloat(
+          getComputedStyle(document.querySelector(".full-player-backdrop-motion")!).opacity,
+        ),
+      })),
+    )
+    .toEqual({ artOpacity: 1, backdropOpacity: expect.any(Number) });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        parseFloat(getComputedStyle(document.querySelector(".full-player-backdrop-motion")!).opacity),
+      ),
+    )
+    .toBeGreaterThanOrEqual(0.55);
+
+  const motionAudit = await page.evaluate(() => {
+    const screen = document.querySelector(".full-player-screen")!.getBoundingClientRect();
+    const artEl = document.querySelector(".full-art")!;
+    const art = artEl.getBoundingClientRect();
+    const artStyle = getComputedStyle(artEl);
+    const motionEl = document.querySelector(".full-art-motion")!;
+    const motionStyle = getComputedStyle(motionEl);
+    const backdropMotion = document.querySelector(".full-player-backdrop-motion")!;
+    const backdropStyle = getComputedStyle(backdropMotion);
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      screenWidth: Math.round(screen.width),
+      artLeft: Math.round(art.left),
+      artTop: Math.round(art.top),
+      artBottom: Math.round(art.bottom),
+      artWidth: Math.round(art.width),
+      artMaskImage: artStyle.maskImage || artStyle.webkitMaskImage || "",
+      motionFilterDefault: motionStyle.filter,
+      backdropOpacity: parseFloat(backdropStyle.opacity),
+    };
+  });
+
+  expect(motionAudit.artLeft).toBe(0);
+  expect(motionAudit.artTop).toBe(0);
+  expect(motionAudit.artBottom).toBe(motionAudit.innerHeight);
+  expect(motionAudit.artWidth).toBeGreaterThanOrEqual(
+    Math.round(motionAudit.screenWidth * 0.62),
+  );
+  expect(motionAudit.artMaskImage).toContain("radial-gradient");
+  expect(motionAudit.motionFilterDefault).toContain("brightness(0.68)");
+  expect(motionAudit.backdropOpacity).toBeGreaterThanOrEqual(0.55);
+
+  // Hovering artwork restores full brightness without blocking right panel or controls
+  await page.mouse.move(260, 420);
+  await expect
+    .poll(() =>
+      page.evaluate(() => getComputedStyle(document.querySelector(".full-art-motion")!).filter),
+    )
+    .toContain("brightness(1)");
+
+  // Clicking Lyrics tab in floating right panel still works cleanly
+  const lyricsTab = page.locator(".full-player-screen").getByRole("tab", { name: "Lyrics" });
+  await lyricsTab.click();
+  await expect(lyricsTab).toHaveAttribute("aria-selected", "true");
 });

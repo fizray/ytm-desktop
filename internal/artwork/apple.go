@@ -20,9 +20,9 @@ import (
 const (
 	appleDefaultBaseURL   = "https://amp-api.music.apple.com/v1/catalog"
 	appleDefaultWebBase   = "https://music.apple.com"
-	appleDefaultBrowseURL = "https://music.apple.com/us/browse"
-	appleTokenRetryBackoff = 30 * time.Minute
-	appleTokenRefreshSkew = 60 * time.Second
+	appleDefaultBrowseURL  = "https://music.apple.com/us/browse"
+	appleTokenRetryBackoff = 15 * time.Second
+	appleTokenRefreshSkew  = 60 * time.Second
 	appleBundleBodyLimit  = 16 << 20
 	appleAPIBodyLimit     = 4 << 20
 	appleMinMatchScore    = 12
@@ -43,6 +43,7 @@ var (
 // developer token or user account is required.
 type AppleMusic struct {
 	mu             sync.Mutex
+	tokenMu        sync.Mutex
 	HTTP           *http.Client
 	BaseURL        string
 	WebBaseURL     string
@@ -58,7 +59,7 @@ type AppleMusic struct {
 
 func NewAppleMusic() *AppleMusic {
 	return &AppleMusic{
-		HTTP:         &http.Client{Timeout: 10 * time.Second},
+		HTTP:         &http.Client{Timeout: 15 * time.Second},
 		BaseURL:      appleDefaultBaseURL,
 		WebBaseURL:   appleDefaultWebBase,
 		WebPlayerURL: appleDefaultBrowseURL,
@@ -500,6 +501,19 @@ func (p *AppleMusic) webToken(ctx context.Context) (string, error) {
 		p.mu.Unlock()
 		return tok, nil
 	}
+	p.mu.Unlock()
+
+	// Serialize cold token scraping so concurrent artwork lookups share one scrape.
+	p.tokenMu.Lock()
+	defer p.tokenMu.Unlock()
+
+	now = time.Now()
+	p.mu.Lock()
+	if p.cachedToken != "" && now.Before(p.tokenExpires.Add(-appleTokenRefreshSkew)) {
+		tok := p.cachedToken
+		p.mu.Unlock()
+		return tok, nil
+	}
 	if now.Before(p.retryTokenAfter) {
 		p.mu.Unlock()
 		return "", errors.New("Apple Music web player token temporarily unavailable")
@@ -513,13 +527,18 @@ func (p *AppleMusic) webToken(ctx context.Context) (string, error) {
 	browseURL := p.webPlayerURL()
 	html, err := p.fetchText(ctx, browseURL, appleAPIBodyLimit)
 	if err != nil {
-		p.markTokenBackoff()
+		if ctx.Err() == nil {
+			p.markTokenBackoff()
+		}
 		return "", fmt.Errorf("fetch Apple Music web player: %w", err)
 	}
 	scriptPaths := uniqueStrings(appleScriptPathRe.FindAllString(html, -1))
 	webBase := p.webBaseURL()
 
 	for _, path := range scriptPaths {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		scriptURL := webBase + path
 		script, err := p.fetchText(ctx, scriptURL, appleBundleBodyLimit)
 		if err != nil {
@@ -537,7 +556,9 @@ func (p *AppleMusic) webToken(ctx context.Context) (string, error) {
 		return jwt, nil
 	}
 
-	p.markTokenBackoff()
+	if ctx.Err() == nil {
+		p.markTokenBackoff()
+	}
 	return "", errors.New("Apple Music web player token not found")
 }
 

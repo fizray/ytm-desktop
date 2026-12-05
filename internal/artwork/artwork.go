@@ -148,6 +148,7 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 	hasMotion := false
 	hasArtwork := false
 	hasMetadata := false
+	hasTransientFailure := false
 
 	for _, id := range cfg.Priority {
 		if cfg.Disabled[id] {
@@ -163,7 +164,7 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 			statuses = append(statuses, Status{Provider: id, Enabled: true, State: state})
 			continue
 		}
-		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 		v, e := p.Lookup(callCtx, q)
 		cancel()
 		if e != nil {
@@ -173,6 +174,8 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 			state := "failed"
 			if errors.Is(e, ErrNotConfigured) {
 				state = "configuration-required"
+			} else {
+				hasTransientFailure = true
 			}
 			statuses = append(statuses, Status{Provider: id, Enabled: true, State: state, Error: e.Error()})
 			continue
@@ -239,7 +242,9 @@ func (s *Service) Lookup(ctx context.Context, q Query) (Result, []Status) {
 
 	if hasArtwork || hasMotion || hasMetadata {
 		combined.Status = "ok"
-		if ctx.Err() == nil {
+		// Never cache a motion-less result when an enabled provider failed transiently
+		// (e.g. cold JWT/token timeout), so the next lookup can resolve animated artwork.
+		if ctx.Err() == nil && (hasMotion || !hasTransientFailure) {
 			s.mu.Lock()
 			s.cache[key] = resultCache{result: combined, expires: time.Now().Add(artworkCacheTTL)}
 			s.mu.Unlock()

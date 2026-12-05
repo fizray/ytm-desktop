@@ -668,44 +668,91 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const lastArtworkTrackId = useRef("");
+  const artworkResultRef = useRef<ArtworkResult | null>(null);
+  artworkResultRef.current = artworkResult;
+
   useEffect(() => {
-    setArtworkResult(null);
-    if (!current) {
+    if (!currentDisplay) {
+      lastArtworkTrackId.current = "";
+      setArtworkResult(null);
       return;
     }
+    const trackChanged = lastArtworkTrackId.current !== currentDisplay.id;
+    if (trackChanged) {
+      lastArtworkTrackId.current = currentDisplay.id;
+      setArtworkResult(null);
+    } else if (artworkResultRef.current?.motionUrl) {
+      // Metadata enrichment (e.g. album arriving later) should not abort or wipe
+      // an already-resolved animated artwork for the same track.
+      return;
+    }
+
     const c = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const q = new URLSearchParams({
-      id: current.id,
-      title: current.title,
-      artist: current.artist,
-      album: current.album || "",
-      duration: String(current.duration || 0),
-      kind: current.kind,
-      thumbnail: current.thumbnail || "",
+      id: currentDisplay.id,
+      title: currentDisplay.title,
+      artist: currentDisplay.artist,
+      album: currentDisplay.album || "",
+      duration: String(currentDisplay.duration || 0),
+      kind: currentDisplay.kind,
+      thumbnail: currentDisplay.thumbnail || "",
     });
-    api<{ result?: ArtworkResult }>(
-      `artwork?${q}`,
-      undefined,
-      undefined,
-      c.signal,
-    )
-      .then((v) => {
-        if (!c.signal.aborted) {
-          setArtworkResult(v.result || null);
-        }
-      })
-      .catch(() => {
-        if (!c.signal.aborted) setArtworkResult(null);
-      });
-    return () => c.abort();
+
+    type ArtworkApiResponse = {
+      result?: ArtworkResult;
+      statuses?: Array<{ provider: string; state: string }>;
+    };
+
+    const runLookup = (attempt: number) => {
+      api<ArtworkApiResponse>(
+        `artwork?${q}`,
+        undefined,
+        undefined,
+        c.signal,
+      )
+        .then((v) => {
+          if (c.signal.aborted) return;
+          const next = v.result || null;
+          const hadTransientFailure = Boolean(
+            v.statuses?.some((s) => s.state === "failed"),
+          );
+          if (next && (next.motionUrl || next.albumArtworkUrl || next.colors || next.year)) {
+            setArtworkResult(next);
+          } else if (trackChanged) {
+            setArtworkResult(next);
+          }
+          if (attempt === 0 && !next?.motionUrl && hadTransientFailure) {
+            retryTimer = setTimeout(() => {
+              if (!c.signal.aborted) runLookup(1);
+            }, 1200);
+          }
+        })
+        .catch(() => {
+          if (c.signal.aborted) return;
+          if (attempt === 0) {
+            retryTimer = setTimeout(() => {
+              if (!c.signal.aborted) runLookup(1);
+            }, 1200);
+          } else if (trackChanged) {
+            setArtworkResult(null);
+          }
+        });
+    };
+
+    runLookup(0);
+    return () => {
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      c.abort();
+    };
   }, [
-    current?.id,
-    current?.title,
-    current?.artist,
-    current?.album,
-    current?.duration,
-    current?.thumbnail,
-    current?.kind,
+    currentDisplay?.id,
+    currentDisplay?.title,
+    currentDisplay?.artist,
+    currentDisplay?.album,
+    currentDisplay?.thumbnail,
+    currentDisplay?.kind,
   ]);
 
   // Enrich active playing track with album, albumBrowseId, artistBrowseId, and year if missing.
@@ -2756,7 +2803,7 @@ export default function App() {
             features={features}
             state={state}
             page={page}
-            current={current}
+            current={currentDisplay}
             nativeMode={nativeMode}
             busy={busy}
             replayEvents={replayEvents}

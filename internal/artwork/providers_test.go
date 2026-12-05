@@ -3,6 +3,7 @@ package artwork
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -205,6 +206,88 @@ func TestServicePreservesPreviewCoverWhenThumbnailPresent(t *testing.T) {
 	})
 	if withoutPreview.AlbumArtworkURL != "https://is1-ssl.mzstatic.com/image/thumb/other/1200x1200bb.jpg" {
 		t.Fatalf("expected external cover when preview thumbnail is empty, got %+v", withoutPreview)
+	}
+}
+
+type flakyProvider struct {
+	id    string
+	calls atomic.Int32
+	res   Result
+}
+
+func (f *flakyProvider) ID() string { return f.id }
+func (f *flakyProvider) Lookup(context.Context, Query) (Result, error) {
+	if f.calls.Add(1) == 1 {
+		return Result{}, errors.New("cold timeout")
+	}
+	return f.res, nil
+}
+
+func TestServiceDoesNotCacheMotionlessResultAfterTransientProviderFailure(t *testing.T) {
+	apple := &flakyProvider{
+		id: "apple-music",
+		res: Result{
+			Provider:     "apple-music",
+			MotionURL:    "https://mvod.itunes.apple.com/recovered.m3u8",
+			MotionStatus: "available",
+			Status:       "ok",
+		},
+	}
+	tidal := stubProvider{
+		id: "tidal",
+		res: Result{
+			Provider: "tidal",
+			Year:     2024,
+			Status:   "ok",
+		},
+	}
+	svc := New([]Provider{apple, tidal}, Config{Priority: []string{"apple", "tidal"}})
+	q := Query{ID: "track-1", Title: "Go Crazy", Artist: "Chris Brown", Album: "Slime & B"}
+
+	first, _ := svc.Lookup(context.Background(), q)
+	if first.MotionURL != "" || first.Year != 2024 {
+		t.Fatalf("expected first lookup to return motionless fallback metadata, got %+v", first)
+	}
+
+	second, _ := svc.Lookup(context.Background(), q)
+	if second.MotionURL != "https://mvod.itunes.apple.com/recovered.m3u8" {
+		t.Fatalf("expected second lookup to retry failed provider instead of serving cached motionless result, got %+v", second)
+	}
+	if apple.calls.Load() != 2 {
+		t.Fatalf("expected apple provider to be called twice, got %d", apple.calls.Load())
+	}
+}
+
+func TestAppleMusicCancelledTokenScrapeDoesNotTriggerBackoff(t *testing.T) {
+	jwt := makeTestJWT(`{"kid":"WebPlayKid"}`, `{"iss":"AMPWebPlay","exp":4102444800}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/us/browse":
+			_, _ = w.Write([]byte(`<script src="/assets/index~ok.js"></script>`))
+		case "/assets/index~ok.js":
+			_, _ = w.Write([]byte(`"` + jwt + `"`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	p := NewAppleMusic()
+	p.HTTP = server.Client()
+	p.BaseURL = server.URL + "/catalog"
+	p.WebBaseURL = server.URL
+	p.WebPlayerURL = server.URL + "/us/browse"
+	p.AllowLocalHTTP = true
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.webToken(cancelledCtx); err == nil {
+		t.Fatal("expected canceled context to fail")
+	}
+
+	got, err := p.webToken(context.Background())
+	if err != nil || got != jwt {
+		t.Fatalf("expected subsequent webToken after canceled scrape to succeed without backoff, got %q err=%v", got, err)
 	}
 }
 

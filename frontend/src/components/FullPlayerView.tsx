@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AudioLines, GripVertical, ListMusic, Play } from "lucide-react";
 import { Cover } from "./Cover";
 import { MotionArtwork } from "./MotionArtwork";
@@ -139,6 +139,13 @@ export function FullPlayerView({
   const showMotion = Boolean(
     item && artwork?.motionUrl && !reduceMotion,
   );
+  const [motionReady, setMotionReady] = useState(false);
+
+  useEffect(() => {
+    setMotionReady(false);
+  }, [item?.id, artwork?.motionUrl, showMotion]);
+
+  const motionActive = showMotion && motionReady;
   const artColorStyle = resolveArtworkColorStyle(artwork);
 
   const hasRecommended = queue.some((entry) => entry.recommended);
@@ -155,7 +162,7 @@ export function FullPlayerView({
 
   return (
     <section
-      className="full-player-screen"
+      className={`full-player-screen${motionActive ? " is-motion-active" : ""}`}
       style={artColorStyle}
       aria-label={en ? "Full player" : "Pemutar penuh"}
     >
@@ -193,6 +200,7 @@ export function FullPlayerView({
                 fallbackUrl={artwork?.motionFallbackUrl}
                 playing={playing}
                 className="full-art-motion"
+                onReadyChange={setMotionReady}
               />
             )}
           </div>

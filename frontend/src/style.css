@@ -934,9 +934,9 @@ textarea:focus-visible,
   object-position: 34% 50%;
   border-radius: 0;
   aspect-ratio: auto;
-  filter: blur(84px) saturate(145%) brightness(0.32) contrast(1.12);
+  filter: blur(92px) saturate(140%) brightness(0.32) contrast(1.08);
   transform: scale(1.06);
-  opacity: 0.42;
+  opacity: 0.46;
 }
 /* Quarter-size blurred video scaled 4x for GPU-cheap living backdrop */
 .full-player-backdrop-motion {
@@ -948,42 +948,56 @@ textarea:focus-visible,
   transform-origin: 0 0;
   transform: scale(4);
   object-fit: cover;
-  filter: blur(14px) saturate(145%) brightness(0.34) contrast(1.1);
+  filter: blur(18px) saturate(155%) brightness(0.55) contrast(1.06);
   opacity: 0;
   pointer-events: none;
   transition: opacity 500ms ease;
   will-change: opacity;
 }
-.full-player-backdrop-motion[data-ready="true"] {
-  opacity: 0.44;
+.full-player-screen.is-motion-active .full-player-backdrop-motion[data-ready="true"] {
+  opacity: 0.62;
 }
 .full-player-backdrop-bloom {
   position: absolute;
   inset: 0;
   background:
     radial-gradient(
-      ellipse 62% 74% at 72% 50%,
-      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 16%, transparent) 0%,
-      color-mix(in srgb, var(--art-bg, var(--art-color, var(--ui-accent))) 10%, transparent) 46%,
-      transparent 82%
+      ellipse 54% 64% at 34% 50%,
+      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 18%, transparent) 0%,
+      color-mix(in srgb, var(--art-bg, var(--art-color, var(--ui-accent))) 10%, transparent) 44%,
+      transparent 78%
     ),
     linear-gradient(
       90deg,
-      rgba(6, 7, 10, 0.2) 0%,
-      rgba(6, 7, 10, 0.44) 56%,
-      rgba(6, 7, 10, 0.64) 100%
+      rgba(6, 7, 10, 0.14) 0%,
+      rgba(6, 7, 10, 0.34) 56%,
+      rgba(6, 7, 10, 0.56) 100%
+    );
+}
+.full-player-screen.is-motion-active .full-player-backdrop-bloom {
+  background:
+    radial-gradient(
+      ellipse 68% 82% at 68% 50%,
+      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 14%, transparent) 0%,
+      transparent 76%
+    ),
+    linear-gradient(
+      90deg,
+      rgba(6, 7, 10, 0.08) 0%,
+      rgba(6, 7, 10, 0.24) 56%,
+      rgba(6, 7, 10, 0.42) 100%
     );
 }
 .theme-oled .full-player-backdrop-cover,
 .theme-oled .full-player-backdrop .cover {
-  filter: blur(84px) saturate(135%) brightness(0.24) contrast(1.14);
-  opacity: 0.34;
+  filter: blur(92px) saturate(135%) brightness(0.24) contrast(1.12);
+  opacity: 0.36;
 }
 .theme-oled .full-player-backdrop-motion {
-  filter: blur(14px) saturate(135%) brightness(0.26) contrast(1.12);
+  filter: blur(18px) saturate(145%) brightness(0.46) contrast(1.08);
 }
-.theme-oled .full-player-backdrop-motion[data-ready="true"] {
-  opacity: 0.36;
+.theme-oled .full-player-screen.is-motion-active .full-player-backdrop-motion[data-ready="true"] {
+  opacity: 0.56;
 }
 .theme-light .full-player-backdrop-cover,
 .theme-light .full-player-backdrop .cover {
@@ -991,18 +1005,19 @@ textarea:focus-visible,
   opacity: 0.32;
 }
 .theme-light .full-player-backdrop-motion {
-  filter: blur(14px) saturate(130%) brightness(1.02);
+  filter: blur(18px) saturate(135%) brightness(0.96);
 }
-.theme-light .full-player-backdrop-motion[data-ready="true"] {
-  opacity: 0.34;
+.theme-light .full-player-screen.is-motion-active .full-player-backdrop-motion[data-ready="true"] {
+  opacity: 0.46;
 }
-.theme-light .full-player-backdrop-bloom {
+.theme-light .full-player-backdrop-bloom,
+.theme-light .full-player-screen.is-motion-active .full-player-backdrop-bloom {
   background:
     radial-gradient(
       ellipse 62% 74% at 70% 50%,
       color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 18%, transparent) 0%,
-      rgba(250, 249, 247, 0.38) 54%,
-      rgba(250, 249, 247, 0.72) 100%
+      rgba(250, 249, 247, 0.36) 54%,
+      rgba(250, 249, 247, 0.68) 100%
     );
 }
 @media (prefers-color-scheme: light) {
@@ -1012,18 +1027,19 @@ textarea:focus-visible,
     opacity: 0.32;
   }
   .theme-system .full-player-backdrop-motion {
-    filter: blur(14px) saturate(130%) brightness(1.02);
+    filter: blur(18px) saturate(135%) brightness(0.96);
   }
-  .theme-system .full-player-backdrop-motion[data-ready="true"] {
-    opacity: 0.34;
+  .theme-system .full-player-screen.is-motion-active .full-player-backdrop-motion[data-ready="true"] {
+    opacity: 0.46;
   }
-  .theme-system .full-player-backdrop-bloom {
+  .theme-system .full-player-backdrop-bloom,
+  .theme-system .full-player-screen.is-motion-active .full-player-backdrop-bloom {
     background:
       radial-gradient(
         ellipse 62% 74% at 70% 50%,
         color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 18%, transparent) 0%,
-        rgba(250, 249, 247, 0.38) 54%,
-        rgba(250, 249, 247, 0.72) 100%
+        rgba(250, 249, 247, 0.36) 54%,
+        rgba(250, 249, 247, 0.68) 100%
       );
   }
 }
@@ -1039,49 +1055,77 @@ textarea:focus-visible,
   align-items: stretch;
   padding: 76px 24px 96px 0;
 }
+/* Static mode (default): crisp YouTube-Music-style centered square artwork */
 .full-player-hero {
-  position: absolute;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  width: clamp(62%, 68%, 74%);
+  position: relative;
+  flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 0;
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 32px;
+  overflow: visible;
   pointer-events: none;
   z-index: 1;
 }
 .full-art {
   position: relative;
+  width: clamp(320px, min(52vh, 100%), 500px);
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: transparent;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+/* Active animated artwork mode: edge-to-edge full-bleed with curved blur fade into living backdrop */
+.full-player-screen.is-motion-active .full-player-hero {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  flex: none;
+  width: clamp(64%, 70%, 76%);
+  padding: 0;
+  display: block;
+  overflow: hidden;
+  pointer-events: auto;
+  z-index: 1;
+}
+.full-player-screen.is-motion-active .full-art {
   width: 100%;
   height: 100%;
   max-width: none;
   max-height: none;
   aspect-ratio: auto;
   border-radius: 0;
-  overflow: hidden;
-  flex-shrink: 0;
-  background: transparent;
   box-shadow: none;
-  /* Gentle elliptical right-edge feather keeping top/bottom crisp behind header & dock */
+  pointer-events: auto;
+  /* Curved elliptical right-edge feather reaching 0% strictly inside .full-art (10% + 0.97*84% = 91.5%) */
   -webkit-mask-image: radial-gradient(
-    ellipse 96% 126% at 14% 50%,
+    ellipse 84% 128% at 10% 50%,
     #000 0%,
-    #000 66%,
-    rgba(0, 0, 0, 0.9) 76%,
-    rgba(0, 0, 0, 0.56) 86%,
-    rgba(0, 0, 0, 0.18) 94%,
-    transparent 100%
+    #000 48%,
+    rgba(0, 0, 0, 0.92) 60%,
+    rgba(0, 0, 0, 0.68) 72%,
+    rgba(0, 0, 0, 0.36) 83%,
+    rgba(0, 0, 0, 0.12) 91%,
+    transparent 97%
   );
   mask-image: radial-gradient(
-    ellipse 96% 126% at 14% 50%,
+    ellipse 84% 128% at 10% 50%,
     #000 0%,
-    #000 66%,
-    rgba(0, 0, 0, 0.9) 76%,
-    rgba(0, 0, 0, 0.56) 86%,
-    rgba(0, 0, 0, 0.18) 94%,
-    transparent 100%
+    #000 48%,
+    rgba(0, 0, 0, 0.92) 60%,
+    rgba(0, 0, 0, 0.68) 72%,
+    rgba(0, 0, 0, 0.36) 83%,
+    rgba(0, 0, 0, 0.12) 91%,
+    transparent 97%
   );
 }
 .full-art-cover,
@@ -1100,10 +1144,15 @@ textarea:focus-visible,
   inset: 0;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 280ms ease;
+  filter: brightness(0.68);
+  transition: filter 320ms ease, opacity 320ms ease;
 }
 .full-art-motion[data-ready="true"] {
   opacity: 1;
+}
+.full-player-screen.is-motion-active .full-player-hero:hover .full-art-motion,
+.full-player-screen.is-motion-active .full-art:hover .full-art-motion {
+  filter: brightness(1);
 }
 
 .full-player-panel {
@@ -2028,8 +2077,11 @@ textarea:focus-visible,
   .full-player-stage {
     padding: 74px 18px 94px 0;
   }
-  .full-player-hero {
-    width: 66%;
+  .full-art {
+    width: clamp(260px, min(46vh, 100%), 440px);
+  }
+  .full-player-screen.is-motion-active .full-player-hero {
+    width: 68%;
   }
   .full-player-panel {
     width: clamp(320px, 40vw, 410px);
@@ -2046,6 +2098,14 @@ textarea:focus-visible,
     padding: 0 16px 96px;
   }
   .full-player-hero {
+    flex: none;
+    width: 100%;
+    padding: 72px 0 8px;
+  }
+  .full-art {
+    width: min(320px, 72vw);
+  }
+  .full-player-screen.is-motion-active .full-player-hero {
     position: relative;
     inset: auto;
     width: calc(100% + 32px);
@@ -2053,20 +2113,22 @@ textarea:focus-visible,
     height: min(44vh, 360px);
     flex-shrink: 0;
   }
-  .full-art {
+  .full-player-screen.is-motion-active .full-art {
+    width: 100%;
+    height: 100%;
     -webkit-mask-image: radial-gradient(
-      ellipse 112% 94% at 50% 4%,
+      ellipse 112% 88% at 50% 4%,
       #000 0%,
-      #000 62%,
-      rgba(0, 0, 0, 0.5) 84%,
-      transparent 100%
+      #000 54%,
+      rgba(0, 0, 0, 0.5) 80%,
+      transparent 96%
     );
     mask-image: radial-gradient(
-      ellipse 112% 94% at 50% 4%,
+      ellipse 112% 88% at 50% 4%,
       #000 0%,
-      #000 62%,
-      rgba(0, 0, 0, 0.5) 84%,
-      transparent 100%
+      #000 54%,
+      rgba(0, 0, 0, 0.5) 80%,
+      transparent 96%
     );
   }
   .full-player-panel {

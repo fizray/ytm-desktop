@@ -113,7 +113,6 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
     }
     const c = new AbortController();
     setLookup(null);
-    onArtwork(null);
     const q = new URLSearchParams({
       id: item.id,
       title: item.title,

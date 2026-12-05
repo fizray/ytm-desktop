@@ -4,8 +4,195 @@ export function isHlsUrl(url: string): boolean {
   return /\.m3u8(?:$|[?#])/i.test(url.trim());
 }
 
-const canPlayNativeHls = (el: HTMLVideoElement): boolean =>
-  el.canPlayType("application/vnd.apple.mpegurl") !== "";
+export type MotionVideoElementLike = {
+  src: string;
+  paused: boolean;
+  readyState: number;
+  play: () => Promise<void> | void;
+  pause: () => void;
+  load: () => void;
+  canPlayType: (mime: string) => string;
+  getAttribute: (name: string) => string | null;
+  removeAttribute: (name: string) => void;
+  addEventListener: (
+    event: string,
+    listener: () => void,
+    options?: { once?: boolean },
+  ) => void;
+  removeEventListener: (event: string, listener: () => void) => void;
+};
+
+export type HlsInstanceLike = {
+  on: (event: string, handler: (event: string, data?: { fatal?: boolean; type?: string }) => void) => void;
+  loadSource: (url: string) => void;
+  attachMedia: (el: unknown) => void;
+  startLoad: () => void;
+  recoverMediaError: () => void;
+  destroy: () => void;
+};
+
+export type HlsStaticLike = {
+  isSupported: () => boolean;
+  Events: {
+    MANIFEST_PARSED: string;
+    ERROR: string;
+  };
+  ErrorTypes: {
+    NETWORK_ERROR: string;
+    MEDIA_ERROR: string;
+  };
+  new (config: {
+    capLevelToPlayerSize: boolean;
+    maxBufferLength: number;
+    enableWorker: boolean;
+  }): HlsInstanceLike;
+};
+
+export type AttachMotionPlaybackOptions = {
+  el: MotionVideoElementLike;
+  url: string;
+  isPlaying: () => boolean;
+  isDocumentHidden?: () => boolean;
+  onReady: () => void;
+  onError: () => void;
+  loadHls?: () => Promise<HlsStaticLike>;
+};
+
+export function attachMotionPlayback({
+  el,
+  url,
+  isPlaying,
+  isDocumentHidden = () =>
+    typeof document !== "undefined" ? document.hidden : false,
+  onReady,
+  onError,
+  loadHls = () =>
+    import("hls.js").then(({ default: Hls }) => Hls as unknown as HlsStaticLike),
+}: AttachMotionPlaybackOptions): () => void {
+  let destroyed = false;
+  let hls: HlsInstanceLike | null = null;
+  let networkRecoveries = 0;
+  let mediaRecoveries = 0;
+
+  const markReadyIfPlaying = () => {
+    if (!destroyed && el.readyState >= 2 && !el.paused) {
+      onReady();
+    }
+  };
+
+  const tryPlay = () => {
+    if (destroyed || !isPlaying() || isDocumentHidden()) return;
+    const playResult = el.play();
+    if (playResult && typeof playResult.then === "function") {
+      void playResult.then(markReadyIfPlaying).catch(() => {});
+    } else {
+      markReadyIfPlaying();
+    }
+  };
+
+  const handleLoadedMetadata = () => {
+    tryPlay();
+  };
+  const handleLoadedData = () => {
+    tryPlay();
+    markReadyIfPlaying();
+  };
+  const handleCanPlay = () => {
+    tryPlay();
+    markReadyIfPlaying();
+  };
+  const handlePlaying = () => {
+    if (!destroyed) onReady();
+  };
+  const handleError = () => {
+    if (!destroyed) onError();
+  };
+
+  el.addEventListener("loadedmetadata", handleLoadedMetadata);
+  el.addEventListener("loadeddata", handleLoadedData);
+  el.addEventListener("canplay", handleCanPlay);
+  el.addEventListener("playing", handlePlaying);
+
+  if (isHlsUrl(url)) {
+    // Use hls.js wherever MediaSource is available; desktop Chromium / WebView2
+    // cannot reliably decode Apple Music editorialVideo HLS clips natively.
+    void loadHls()
+      .then((Hls) => {
+        if (destroyed) return;
+        if (!Hls.isSupported()) {
+          if (el.canPlayType("application/vnd.apple.mpegurl") === "") {
+            handleError();
+            return;
+          }
+          el.src = url;
+          el.addEventListener("error", handleError, { once: true });
+          tryPlay();
+          return;
+        }
+        hls = new Hls({
+          capLevelToPlayerSize: true,
+          maxBufferLength: 10,
+          enableWorker: true,
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (!destroyed) tryPlay();
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (destroyed) return;
+          if (!data?.fatal) {
+            if (
+              data?.type === Hls.ErrorTypes.NETWORK_ERROR &&
+              networkRecoveries < 2
+            ) {
+              networkRecoveries += 1;
+              hls?.startLoad();
+            }
+            return;
+          }
+          if (
+            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+            networkRecoveries < 1
+          ) {
+            networkRecoveries += 1;
+            hls?.startLoad();
+            return;
+          }
+          if (
+            data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+            mediaRecoveries < 1
+          ) {
+            mediaRecoveries += 1;
+            hls?.recoverMediaError();
+            return;
+          }
+          handleError();
+        });
+        hls.loadSource(url);
+        hls.attachMedia(el);
+      })
+      .catch(() => {
+        handleError();
+      });
+  } else {
+    el.src = url;
+    el.addEventListener("error", handleError, { once: true });
+    tryPlay();
+  }
+
+  return () => {
+    destroyed = true;
+    hls?.destroy();
+    el.removeEventListener("loadedmetadata", handleLoadedMetadata);
+    el.removeEventListener("loadeddata", handleLoadedData);
+    el.removeEventListener("canplay", handleCanPlay);
+    el.removeEventListener("playing", handlePlaying);
+    el.removeEventListener("error", handleError);
+    if (el.getAttribute("src")) {
+      el.removeAttribute("src");
+      el.load();
+    }
+  };
+}
 
 export type MotionArtworkProps = {
   url: string;
@@ -13,6 +200,7 @@ export type MotionArtworkProps = {
   className?: string;
   playing?: boolean;
   controls?: boolean;
+  onReadyChange?: (ready: boolean) => void;
 };
 
 /**
@@ -28,8 +216,14 @@ export function MotionArtwork({
   className,
   playing = true,
   controls = false,
+  onReadyChange,
 }: MotionArtworkProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const onReadyChangeRef = useRef(onReadyChange);
+  onReadyChangeRef.current = onReadyChange;
+
   const [activeUrl, setActiveUrl] = useState(url);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -41,66 +235,34 @@ export function MotionArtwork({
   }, [url, fallbackUrl]);
 
   useEffect(() => {
+    onReadyChangeRef.current?.(ready && !failed);
+  }, [ready, failed]);
+
+  useEffect(() => {
+    return () => {
+      onReadyChangeRef.current?.(false);
+    };
+  }, []);
+
+  useEffect(() => {
     const el = videoRef.current;
     if (!el || !activeUrl || failed) return;
 
-    let destroyed = false;
-    let hls: import("hls.js").default | null = null;
-
-    const retryOrFail = () => {
-      if (destroyed) return;
-      if (fallbackUrl && activeUrl !== fallbackUrl) {
-        setReady(false);
-        setActiveUrl(fallbackUrl);
-      } else {
-        setReady(false);
-        setFailed(true);
-      }
-    };
-
-    if (isHlsUrl(activeUrl)) {
-      // Use hls.js wherever MediaSource is available; desktop Chromium / WebView2
-      // cannot reliably decode Apple Music editorialVideo HLS clips natively.
-      void import("hls.js")
-        .then(({ default: Hls }) => {
-          if (destroyed) return;
-          if (!Hls.isSupported()) {
-            if (!canPlayNativeHls(el)) {
-              retryOrFail();
-              return;
-            }
-            el.src = activeUrl;
-            el.addEventListener("error", retryOrFail, { once: true });
-            return;
-          }
-          hls = new Hls({
-            capLevelToPlayerSize: true,
-            maxBufferLength: 10,
-            enableWorker: true,
-          });
-          hls.on(Hls.Events.ERROR, (_, data) => {
-            if (data.fatal) retryOrFail();
-          });
-          hls.loadSource(activeUrl);
-          hls.attachMedia(el);
-        })
-        .catch(() => {
-          retryOrFail();
-        });
-    } else {
-      el.src = activeUrl;
-      el.addEventListener("error", retryOrFail, { once: true });
-    }
-
-    return () => {
-      destroyed = true;
-      hls?.destroy();
-      el.removeEventListener("error", retryOrFail);
-      if (el.getAttribute("src")) {
-        el.removeAttribute("src");
-        el.load();
-      }
-    };
+    return attachMotionPlayback({
+      el,
+      url: activeUrl,
+      isPlaying: () => playingRef.current,
+      onReady: () => setReady(true),
+      onError: () => {
+        if (fallbackUrl && activeUrl !== fallbackUrl) {
+          setReady(false);
+          setActiveUrl(fallbackUrl);
+        } else {
+          setReady(false);
+          setFailed(true);
+        }
+      },
+    });
   }, [activeUrl, fallbackUrl, failed]);
 
   useEffect(() => {
@@ -109,7 +271,18 @@ export function MotionArtwork({
       const el = videoRef.current;
       if (!el) return;
       if (playing && !document.hidden) {
-        void el.play().catch(() => {});
+        const playResult = el.play();
+        if (playResult && typeof playResult.then === "function") {
+          void playResult
+            .then(() => {
+              if (el.readyState >= 2 && !el.paused) {
+                setReady(true);
+              }
+            })
+            .catch(() => {});
+        } else if (el.readyState >= 2 && !el.paused) {
+          setReady(true);
+        }
       } else {
         el.pause();
       }
