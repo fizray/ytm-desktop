@@ -23,7 +23,7 @@ test('Replay separates recordings with matching titles and exports a card',async
   const pending=page.waitForEvent('download');
   await page.getByRole('button',{name:'Ekspor kartu',exact:true}).click();
   const download=await pending;
-  expect(download.suggestedFilename()).toBe('replay.png');
+  expect(download.suggestedFilename()).toBe('ytmd-replay.png');
   await download.saveAs('../artifacts/replay-identity-card.png');
   expect(fixture.starts).toHaveLength(0);
  }finally{await fixture.close()}
@@ -38,9 +38,7 @@ test('suggestions and timed lyrics use the selected track and seek position',asy
 
 test('cache settings and Replay render fixture usage and listening aggregates',async({page})=>{
  const f=await gaplessFixture(page);
- let imported=false;
  await page.route('**/api/cache',route=>route.fulfill({json:{audio:{usedBytes:1048576,maxBytes:536870912},images:{usedBytes:524288,maxBytes:134217728}}}));
  await page.route('**/api/listening',route=>route.fulfill({json:{events:[{trackId:'a',title:'Fixture Song',artist:'Fixture Artist',album:'Fixture Album',startedAt:new Date().toISOString(),durationSeconds:180}]}}));
- await page.route('**/api/backup',route=>{if(route.request().method()==='POST')imported=true;return route.fulfill({json:{version:1,state:f.state,listeningHistory:[],features:{}}})});
- try{await page.goto('/');await page.getByRole('button',{name:'Pengaturan'}).last().click();await expect(page.getByRole('dialog')).toBeVisible();await page.getByRole('tab',{name:'Koleksi & cache'}).click();await expect(page.getByText(/Batas cache audio \(MiB\): 1.0 \/ 512 MiB/)).toBeVisible();await page.screenshot({path:'../artifacts/catalog-cache.png'});await page.getByRole('tab',{name:'Replay'}).click();await expect(page.getByText('Fixture Song')).toBeVisible();await expect(page.getByText('1', {exact:true}).first()).toBeVisible();await page.screenshot({path:'../artifacts/catalog-replay.png'});await page.getByRole('tab',{name:'Koleksi & cache'}).click();page.once('dialog',d=>d.accept());await page.locator('input[type=file][aria-label="Impor backup JSON"]').setInputFiles({name:'fixture-backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,state:f.state,listeningHistory:[]}))});await expect.poll(()=>imported).toBe(true);await expect(page.getByRole('button',{name:'Home'})).toBeVisible()}finally{await f.close()}
+ try{await page.goto('/');await page.getByRole('button',{name:'Pengaturan'}).last().click();await expect(page.getByRole('dialog')).toBeVisible();await page.getByRole('tab',{name:'Koleksi & cache'}).click();await expect(page.getByText(/Batas cache audio \(MiB\): 1.0 \/ 512 MiB/)).toBeVisible();await expect(page.locator('input[type=file][aria-label="Impor backup JSON"]')).toHaveCount(0);await page.screenshot({path:'../artifacts/catalog-cache.png'});await page.getByRole('tab',{name:'Replay'}).click();await expect(page.getByText('Fixture Song')).toBeVisible();await expect(page.getByText('1', {exact:true}).first()).toBeVisible();await page.screenshot({path:'../artifacts/catalog-replay.png'});await page.keyboard.press('Escape');await expect(page.getByRole('button',{name:'Home',exact:true})).toBeVisible()}finally{await f.close()}
 });

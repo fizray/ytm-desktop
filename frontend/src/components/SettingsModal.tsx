@@ -75,12 +75,10 @@ export type SettingsModalProps = {
   current?: Item;
   nativeMode: boolean;
   busy: string;
-  searchHistory?: string[];
   replayEvents: ListeningEvent[];
   replayPeriod: Period;
   onReplayPeriod: (period: Period) => void;
   onLoadReplay: () => void;
-  onOpenReplayModal?: () => void;
   onUpdateFeatures: (patch: Partial<Features>) => void;
   onUpdateArtwork: (value: ArtworkResult | null) => void;
   onUpdateQuality: (quality: PlayerState["quality"]) => void;
@@ -89,8 +87,6 @@ export type SettingsModalProps = {
   onLogout: () => void;
   onPerform: (name: string, action: () => Promise<void>) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
-  onSelectSearchHistory?: (query: string) => void;
-  onClearSearchHistory?: () => void;
   onFail: (error: unknown) => void;
 };
 

@@ -148,7 +148,6 @@ export type NativeAudioStatus = {
 };
 
 export type ThemeMode = "system" | "dark" | "oled" | "light";
-export type MeteredMode = "auto" | "metered" | "unmetered";
 
 export type ArtworkResult = {
   provider?: string;
@@ -201,9 +200,6 @@ export type Features = {
   lyricsRomanizationLanguage: string;
   artworkProviders: string[];
   artworkDisabled: Record<string, boolean>;
-  artworkDisableOnMetered: boolean;
-  artworkMetered: boolean;
-  artworkMeteredMode?: MeteredMode;
   appleMusicStorefront: string;
   genreEnabled: boolean;
 };
@@ -254,8 +250,6 @@ export const defaultFeatures: Features = {
   lyricsRomanizationLanguage: "",
   artworkProviders: ["apple", "tidal", "spotify"],
   artworkDisabled: { spotify: true },
-  artworkDisableOnMetered: false,
-  artworkMetered: false,
   appleMusicStorefront: "us",
   genreEnabled: false,
 };

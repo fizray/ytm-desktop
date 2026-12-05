@@ -38,7 +38,7 @@ import type {
 } from "./types";
 import { playbackClock } from "./state/playbackClock";
 import { Alert, toast } from "./ui";
-import { resolveImageSrc } from "./components/Cover";
+import { resolveImageSrc, upgradeArtworkUrl } from "./components/Cover";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { CatalogContent } from "./components/CatalogContent";
@@ -112,7 +112,6 @@ export default function App() {
   const [focusedFull, setFocusedFull] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [artworkResult, setArtworkResult] = useState<ArtworkResult | null>(null);
-  const [autoMetered, setAutoMetered] = useState(false);
   const [trackMeta, setTrackMeta] = useState<Record<string, Partial<Item>>>({});
   const trackMetaFetched = useRef(new Set<string>());
 
@@ -263,17 +262,6 @@ export default function App() {
   const preparationPause = useRef<Promise<unknown>>(Promise.resolve());
   const nativeEndedTrack = useRef("");
   const nativeStartPending = useRef<Promise<NativeAudioStatus> | null>(null);
-
-  const meteredMode =
-    features.artworkMeteredMode ||
-    (features.artworkMetered ? "metered" : "auto");
-  const effectiveMetered =
-    meteredMode === "metered"
-      ? true
-      : meteredMode === "unmetered"
-        ? false
-        : features.artworkMetered || autoMetered;
-  const meteredBlocked = effectiveMetered && features.artworkDisableOnMetered;
 
   function updateNativeStatus(value: NativeAudioStatus | null) {
     nativeStatusRef.current = value;
@@ -685,9 +673,6 @@ export default function App() {
     if (!current) {
       return;
     }
-    if (meteredBlocked) {
-      return;
-    }
     const c = new AbortController();
     const q = new URLSearchParams({
       id: current.id,
@@ -698,7 +683,7 @@ export default function App() {
       kind: current.kind,
       thumbnail: current.thumbnail || "",
     });
-    api<{ result?: ArtworkResult; autoMetered?: boolean }>(
+    api<{ result?: ArtworkResult }>(
       `artwork?${q}`,
       undefined,
       undefined,
@@ -706,7 +691,6 @@ export default function App() {
     )
       .then((v) => {
         if (!c.signal.aborted) {
-          if (typeof v.autoMetered === "boolean") setAutoMetered(v.autoMetered);
           setArtworkResult(v.result || null);
         }
       })
@@ -722,12 +706,13 @@ export default function App() {
     current?.duration,
     current?.thumbnail,
     current?.kind,
-    meteredBlocked,
   ]);
 
-  // Enrich active playing track with album, albumBrowseId, artistBrowseId, and year if missing
+  // Enrich active playing track with album, albumBrowseId, artistBrowseId, and year if missing.
+  // Skip while paused or when autoplay at queue tail is already fetching /api/radio (which also calls recordTrackMeta).
   useEffect(() => {
-    if (!ready || !current || current.kind !== "song") return;
+    if (!ready || !playing || !current || current.kind !== "song") return;
+    if (state.autoplay && state.index >= state.queue.length - 1) return;
     const merged = {
       album: current.album || trackMeta[current.id]?.album,
       albumBrowseId: current.albumBrowseId || trackMeta[current.id]?.albumBrowseId,
@@ -753,7 +738,7 @@ export default function App() {
         trackMetaFetched.current.delete(id);
       });
     return () => controller.abort();
-  }, [ready, current?.id]);
+  }, [ready, playing, current?.id, state.autoplay, state.index, state.queue.length]);
 
   useEffect(() => {
     const q = search.trim();
@@ -2073,13 +2058,14 @@ export default function App() {
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
     if (currentDisplay) {
+      const artSrc = currentDisplay.thumbnail
+        ? upgradeArtworkUrl(currentDisplay.thumbnail, 544)
+        : "";
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentDisplay.title,
         artist: currentDisplay.artist,
         album: currentDisplay.album ?? "",
-        artwork: currentDisplay.thumbnail
-          ? [{ src: currentDisplay.thumbnail }]
-          : [],
+        artwork: artSrc ? [{ src: artSrc }] : [],
       });
     } else {
       navigator.mediaSession.metadata = null;
@@ -2545,7 +2531,6 @@ export default function App() {
           <FullPlayerView
             item={currentDisplay}
             artwork={artworkResult}
-            meteredBlocked={meteredBlocked}
             queue={state.queue}
             index={state.index}
             playing={playing}
@@ -2658,6 +2643,11 @@ export default function App() {
             onSortChange={setSortBy}
             onLayoutChange={setLayout}
             renderTrackMenu={renderTrackMenu}
+            likes={likes}
+            onLike={(item) => void like(item)}
+            albumSaved={albumSaved}
+            onChangeAlbum={handleChangeAlbum}
+            onTogglePlay={toggle}
           />
         )}
       </main>
@@ -2763,7 +2753,6 @@ export default function App() {
             current={current}
             nativeMode={nativeMode}
             busy={busy}
-            searchHistory={[]}
             replayEvents={replayEvents}
             replayPeriod={replayPeriod}
             onReplayPeriod={setReplayPeriod}
@@ -2772,7 +2761,6 @@ export default function App() {
                 .then((v) => setReplayEvents(v.events || []))
                 .catch(fail)
             }
-            onOpenReplayModal={() => setReplayOpen(true)}
             onUpdateFeatures={updateFeatures}
             onUpdateArtwork={setArtworkResult}
             onUpdateQuality={(quality) =>
@@ -2799,8 +2787,6 @@ export default function App() {
             }
             onPerform={perform}
             onRefreshStatus={refreshStatus}
-            onSelectSearchHistory={() => {}}
-            onClearSearchHistory={() => {}}
             onFail={fail}
           />
         </Suspense>

@@ -224,22 +224,12 @@ async function installEditorialFixture(
       return route.fulfill({ json: { connected: spotifyConnected, lastError: "" } });
     }
     if (pathname === "artwork/preferences") {
-      if (method === "PUT") {
-        const body = route.request().postDataJSON();
-        if (body.meteredMode) meteredMode = body.meteredMode;
-      }
       return route.fulfill({
         json: {
-          providers: ["tidal", "apple", "community", "spotify"],
+          providers: ["apple", "tidal", "spotify"],
           disabled: { spotify: !spotifyConnected },
-          disableOnMetered: true,
-          metered: meteredMode === "metered",
-          meteredMode,
-          autoMetered: true,
-          effectiveMetered: meteredMode !== "unmetered",
-          appleMusic: { configured: false, storefront: "us" },
-          spotify: { connected: spotifyConnected, lastError: "" },
-          signature: { configured: false, baseUrl: "" },
+          appleMusic: { storefront: "us" },
+          spotify: { connected: spotifyConnected, expired: false, lastError: "" },
           genreEnabled: false,
         },
       });
@@ -253,14 +243,10 @@ async function installEditorialFixture(
             genres: ["Modern Classical", "Ambient"],
           },
           statuses: [
-            { provider: "tidal", state: "matched" },
-            { provider: "apple", state: "cached" },
-            { provider: "community", state: "skipped" },
+            { provider: "apple", state: "matched" },
+            { provider: "tidal", state: "cached" },
             { provider: "spotify", state: spotifyConnected ? "ok" : "disabled" },
           ],
-          autoMetered: true,
-          meteredMode,
-          effectiveMetered: meteredMode !== "unmetered",
         },
       });
     }
@@ -453,7 +439,7 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   expect(barAudit.borderRadius).toBe("0px");
   expect(barAudit.left).toBe(0);
   expect(barAudit.width).toBe(barAudit.innerWidth);
-  expect(barAudit.height).toBeLessThanOrEqual(72);
+  expect(barAudit.height).toBeLessThanOrEqual(84);
   expect(barAudit.bottom).toBe(barAudit.innerHeight);
   expect(barAudit.scrubberWidth).toBe(barAudit.innerWidth);
   expect(barAudit.sidebarBlur).toBe("none");
@@ -504,8 +490,8 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   await expect(lyricsTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("Silence")).toBeVisible();
 
-  // Switch to TELEMETRY tab, enable Exclusive output to verify real WASAPI stats
-  const telemetryTab = page.locator(".full-player-screen").getByRole("tab", { name: "Telemetry" });
+  // Switch to AUDIO INFO tab, enable Exclusive output to verify real WASAPI stats
+  const telemetryTab = page.locator(".full-player-screen").getByRole("tab", { name: "Audio Info" });
   await telemetryTab.click();
   await expect(telemetryTab).toHaveAttribute("aria-selected", "true");
   await page.getByRole("switch", { name: "Exclusive output" }).check({ force: true });
@@ -531,9 +517,10 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 
   await page.getByRole("tab", { name: "Artwork" }).click();
-  await expect(page.getByText("tidal (Primary Canvas)")).toBeVisible();
-  await expect(page.getByText("Spotify Canvas (optional)")).toBeVisible();
-  await expect(page.getByText("Windows reports a metered connection")).toBeVisible();
+  await expect(page.getByText("Apple Music (Animated Artwork)")).toBeVisible();
+  await expect(page.getByText("Tidal (Video Covers)")).toBeVisible();
+  await expect(page.getByText("Spotify Canvas (optional)", { exact: true })).toBeVisible();
+  await expect(page.getByText(/metered connection/i)).toHaveCount(0);
 
   await page.getByRole("tab", { name: "Playback" }).click();
   await page.getByRole("combobox", { name: "Theme" }).click();

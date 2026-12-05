@@ -29,7 +29,7 @@ const nativeStatus = (state: string, position = 2) => ({
 
 async function openTelemetryTab(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Open full player" }).click();
-  await page.locator(".full-player-screen").getByRole("tab", { name: "Telemetry" }).click();
+  await page.locator(".full-player-screen").getByRole("tab", { name: "Audio Info" }).click();
 }
 
 test("exclusive playback keeps one output and drives native controls and reporting", async ({ page }) => {
@@ -87,8 +87,7 @@ test("exclusive playback keeps one output and drives native controls and reporti
   await expect(page.getByText("PCM16 stereo 48000 Hz")).toBeVisible();
   await expect(page.getByText(/FFmpeg resample/).first()).toBeVisible();
   expect(calls.filter((call) => call === "playback-start")).toHaveLength(1);
-  await page.getByRole("button", { name: "More player actions" }).click();
-  await page.getByRole("menuitem", { name: "Stop" }).click();
+  await page.getByRole("switch", { name: "Exclusive output" }).click({ force: true });
   await expect.poll(() => calls.includes("stop")).toBe(true);
 });
 

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
 import { resolveImageSrc } from "./components/Cover";
+import { MotionArtwork } from "./components/MotionArtwork";
 import { Badge, Button, PasswordInput, Select, Switch } from "./ui";
 import type { ArtworkResult, Features, Item } from "./types";
 
@@ -70,8 +71,6 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
   });
   const [spotifySession, setSpotifySession] = useState("");
   const [message, setMessage] = useState("");
-  const [motionSrc, setMotionSrc] = useState("");
-  const motionRef = useRef<HTMLVideoElement | null>(null);
 
   const activeProviders = sanitizeProviderList(features.artworkProviders);
 
@@ -161,21 +160,6 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
     item?.kind,
     artworkRevision,
   ]);
-
-  useEffect(() => {
-    setMotionSrc(lookup?.result?.motionUrl || "");
-  }, [lookup?.result?.motionUrl]);
-
-  // Pause motion canvas preview when document is hidden
-  useEffect(() => {
-    const onVisibility = () => {
-      const video = motionRef.current;
-      if (!video) return;
-      if (document.hidden) video.pause();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
 
   function saveOrder(next: Features) {
     const providers = sanitizeProviderList(next.artworkProviders);
@@ -466,21 +450,13 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
               alt={t(features.language, "artistLogo")}
             />
           )}
-          {motionSrc ? (
-            <video
-              ref={motionRef}
+          {lookup.result?.motionUrl ? (
+            <MotionArtwork
               className="artwork-motion"
-              src={motionSrc}
+              url={lookup.result.motionUrl}
+              fallbackUrl={lookup.result.motionFallbackUrl}
               controls
-              muted
-              loop
-              playsInline
-              onError={() => {
-                const fallback = lookup.result?.motionFallbackUrl;
-                if (fallback && motionSrc !== fallback) {
-                  setMotionSrc(fallback);
-                }
-              }}
+              playing
             />
           ) : (
             <p className="ui-muted-note">

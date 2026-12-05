@@ -8,16 +8,18 @@ async function fixture(page:import('@playwright/test').Page, pins:(continuation?
  await page.route('**/api/**',async route=>{const url=new URL(route.request().url());const path=url.pathname;let data:unknown={ok:true};if(path==='/api/state')data=route.request().method()==='PUT'?route.request().postDataJSON():state();else if(path==='/api/status')data=status(isConnected());else if(path==='/api/browse')data={title:'Library',items:[],shelves:[],personal:true};else if(path==='/api/listen-again/pins')data=await pins(url.searchParams.get('continuation'));else if(path==='/api/google/logout'){onLogout();data={ok:true}}else if(path==='/api/resolve'){const id=route.request().postDataJSON().id;data={url:`data:audio/mpeg;base64,${Buffer.from('AAABAAEAAQEAAAEAIABGAAA=').toString('base64')}`,mime:'audio/mpeg',duration:60,bitrate:128000,sampleRate:'48000',channels:2};void id}else if(path==='/api/playback/start')data={id:'pin-play'};await route.fulfill({json:data})});
 }
 
-test('known pin pages keep source order, dedupe continuation, and play in pin context',async({page})=>{
+test('known pin pages keep source order, dedupe continuation, and start single-track Mix/Radio',async({page})=>{
  const one=song('pin-a','Pin A'),two=song('pin-b','Pin B'),three=song('pin-c','Pin C');
+ const radioIds:string[]=[];
  await fixture(page,(cont)=>!cont?{known:true,items:[one,two,{...one}],continuation:'next'}:{known:true,items:[two,three]});
+ await page.route('**/api/radio**',route=>{radioIds.push(new URL(route.request().url()).searchParams.get('id')||'');return route.fulfill({json:{title:'Mix',items:[],shelves:[],personal:false}})});
  await page.goto('/');
  await expect(page.getByRole('button',{name:'Fixture Google'})).toBeVisible();
  await expect(page.locator('.sidebar .listen-again-pin')).toHaveCount(0);
  await page.getByRole('navigation').getByRole('button',{name:'Koleksi',exact:true}).click();
  await expect(page.locator('.listen-again-pin')).toHaveCount(2);await expect(page.locator('.listen-again-pin').nth(0)).toContainText('Pin A');await expect(page.locator('.listen-again-pin').nth(1)).toContainText('Pin B');
  await page.getByRole('button',{name:'Muat lainnya'}).click();await expect(page.locator('.listen-again-pin')).toHaveCount(3);await expect(page.locator('.listen-again-pin').nth(2)).toContainText('Pin C');
- await page.getByRole('button',{name:'Putar pin: Pin B'}).click();await expect(page.locator('.player-track strong')).toHaveText('Pin B');await expect(page.locator('.queue-item')).toHaveCount(3);
+ await page.getByRole('button',{name:'Putar pin: Pin B'}).click();await expect(page.locator('.player-track strong')).toHaveText('Pin B');await expect(page.locator('.queue-item')).toHaveCount(1);await expect.poll(()=>radioIds).toContain('pin-b');
 });
 
 test('unknown pin metadata stays distinct from known empty pins',async({page})=>{

@@ -11,6 +11,7 @@
     "test:editorial": "playwright test e2e/editorial-zen.spec.ts"
   },
   "dependencies": {
+    "hls.js": "^1.7.4",
     "lucide-react": "^0.577.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

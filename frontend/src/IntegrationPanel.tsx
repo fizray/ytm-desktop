@@ -154,7 +154,7 @@ export function IntegrationPanel({ features, update, language }: Props) {
           )}
 
         {!!snapshot?.listenbrainz.held && (
-          <Alert tone="warning" title={`${snapshot.listenbrainz.held} ${tr("heldSubmissions")}`}>
+          <Alert tone="warning" role="alert" title={`${snapshot.listenbrainz.held} ${tr("heldSubmissions")}`}>
             {tr("heldSubmissionNote")}
           </Alert>
         )}

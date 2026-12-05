@@ -244,11 +244,11 @@ func TestAlbumPageParsesTwoColumnHeaderAndEnrichesTracks(t *testing.T) {
 		t.Fatalf("expected 2 shelves with 2 tracks, got %+v", page.Shelves)
 	}
 	t0 := page.Shelves[0].Items[0]
-	if t0.Thumbnail != a.Thumbnail || t0.Artist != "Floating Points" || t0.Album != "Crush" || t0.Year != 2019 || t0.Plays != "553K plays" || !t0.Liked || t0.Duration != 235 {
+	if t0.Thumbnail != a.Thumbnail || t0.Artist != "Floating Points" || t0.ArtistBrowseID != a.ArtistBrowseID || t0.Album != "Crush" || t0.AlbumBrowseID != a.BrowseID || t0.Year != 2019 || t0.Plays != "553K plays" || !t0.Liked || t0.Duration != 235 {
 		t.Fatalf("track 0 not enriched: %+v", t0)
 	}
 	t1 := page.Shelves[0].Items[1]
-	if t1.Thumbnail != a.Thumbnail || t1.Artist != "Floating Points" || t1.Plays != "1.1M plays" || t1.Liked {
+	if t1.Thumbnail != a.Thumbnail || t1.Artist != "Floating Points" || t1.ArtistBrowseID != a.ArtistBrowseID || t1.AlbumBrowseID != a.BrowseID || t1.Plays != "1.1M plays" || t1.Liked {
 		t.Fatalf("track 1 not enriched: %+v", t1)
 	}
 	other := page.Shelves[1].Items[0]

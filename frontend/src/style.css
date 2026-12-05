@@ -826,6 +826,7 @@ textarea:focus-visible,
   overflow: hidden;
 }
 .full-art {
+  position: relative;
   width: clamp(320px, 56vh, 540px);
   height: clamp(320px, 56vh, 540px);
   max-width: 100%;
@@ -846,6 +847,16 @@ textarea:focus-visible,
   display: block;
   border-radius: 0;
   aspect-ratio: 1 / 1;
+}
+.full-art-motion {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms ease;
+}
+.full-art-motion[data-ready="true"] {
+  opacity: 1;
 }
 
 .full-player-panel {

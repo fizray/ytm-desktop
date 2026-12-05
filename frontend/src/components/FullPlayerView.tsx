@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useRef } from "react";
 import { AudioLines, GripVertical, ListMusic, Play } from "lucide-react";
 import { Cover } from "./Cover";
+import { MotionArtwork } from "./MotionArtwork";
 import { AudioTelemetry } from "./AudioTelemetry";
 import { LyricsPanel } from "../LyricsPanel";
 import { Switch, Tabs, TabsList, Tab, TabPanel } from "../ui";
@@ -13,7 +14,6 @@ export type FullPlayerTab = "next" | "lyrics" | "telemetry";
 export type FullPlayerViewProps = {
   item?: Item;
   artwork: ArtworkResult | null;
-  meteredBlocked: boolean;
   queue: Item[];
   index: number;
   playing: boolean;
@@ -43,7 +43,6 @@ export type FullPlayerViewProps = {
 export function FullPlayerView({
   item,
   artwork,
-  meteredBlocked,
   queue,
   index,
   playing,
@@ -70,28 +69,11 @@ export function FullPlayerView({
   language,
 }: FullPlayerViewProps) {
   const dragIndex = useRef(-1);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
   const en = language === "en";
 
   const showMotion = Boolean(
-    item && artwork?.motionUrl && !meteredBlocked && !reduceMotion,
+    item && artwork?.motionUrl && !reduceMotion,
   );
-
-  useEffect(() => {
-    if (!showMotion) return;
-    const syncVideo = () => {
-      const video = videoRef.current;
-      if (!video) return;
-      if (document.hidden || reduceMotion) {
-        video.pause();
-      } else {
-        void video.play().catch(() => {});
-      }
-    };
-    syncVideo();
-    document.addEventListener("visibilitychange", syncVideo);
-    return () => document.removeEventListener("visibilitychange", syncVideo);
-  }, [showMotion, artwork?.motionUrl, reduceMotion]);
 
   const hasRecommended = queue.some((entry) => entry.recommended);
   const queueSourceLabel =
@@ -113,23 +95,19 @@ export function FullPlayerView({
       <div className="full-player-stage">
         <div className="full-player-hero">
           <div className="full-art">
-            {showMotion ? (
-              <video
-                ref={videoRef}
+            <Cover
+              item={item}
+              srcOverride={artwork?.albumArtworkUrl}
+              size={560}
+              priority
+              className="full-art-cover"
+            />
+            {showMotion && (
+              <MotionArtwork
+                url={artwork!.motionUrl!}
+                fallbackUrl={artwork?.motionFallbackUrl}
+                playing={playing}
                 className="full-art-motion"
-                src={artwork!.motionUrl}
-                muted
-                loop
-                playsInline
-                autoPlay
-              />
-            ) : (
-              <Cover
-                item={item}
-                srcOverride={artwork?.albumArtworkUrl}
-                size={560}
-                priority
-                className="full-art-cover"
               />
             )}
           </div>

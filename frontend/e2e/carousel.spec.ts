@@ -56,7 +56,8 @@ for(const width of [1440,900]){
     await last.getByRole('button',{name:'Putar Lagu 20',exact:true}).click();
     await expect(page.locator('.player-track strong')).toHaveText('Lagu 20');
     await expect(page.locator('.full-player-stage')).toBeVisible();
-    await expect(page.locator('.queue-item')).toHaveCount(20);
+    // Clicking a Listen again song plays ONLY that song + starts Mix/Radio rather than queueing all 20 shelf items.
+    await expect(page.locator('.queue-item')).toHaveCount(1);
     await expect.poll(()=>page.locator('audio[data-active="true"]').evaluate((a:HTMLAudioElement)=>a.currentTime)).toBeGreaterThan(.1);
     await page.getByRole('button',{name:'Tutup pemutar penuh',exact:true}).click();
     await expect(shelf).toBeVisible();

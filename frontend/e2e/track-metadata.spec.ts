@@ -16,7 +16,7 @@ test('catalogue and full player preserve full release date and known zero counts
   await page.getByRole('button',{name:'Putar',exact:true}).click();
   await expect(page.locator('.player-track')).toContainText('Fixture album');
   await expect(page.locator('.player-track')).toContainText('2024-03-15');
-  await page.locator('.full-player-screen').getByRole('tab',{name:'Telemetri',exact:true}).click();
+  await page.locator('.full-player-screen').getByRole('tab',{name:'Info Audio',exact:true}).click();
   await expect(page.locator('.telemetry-head')).toContainText('Fixture album');
   await expect(page.locator('.telemetry-head')).toContainText('2024-03-15');
   await expect(page.locator('.telemetry-head')).toContainText('Tayangan: 0');

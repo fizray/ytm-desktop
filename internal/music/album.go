@@ -572,8 +572,14 @@ func ApplyAlbumMetadata(p *model.Page) {
 		if item.Artist == "" && a.Artist != "" {
 			item.Artist = a.Artist
 		}
+		if item.ArtistBrowseID == "" && a.ArtistBrowseID != "" {
+			item.ArtistBrowseID = a.ArtistBrowseID
+		}
 		if item.Album == "" && a.Title != "" {
 			item.Album = a.Title
+		}
+		if item.AlbumBrowseID == "" && a.BrowseID != "" {
+			item.AlbumBrowseID = a.BrowseID
 		}
 		if item.Year == 0 && a.Year > 0 {
 			item.Year = a.Year

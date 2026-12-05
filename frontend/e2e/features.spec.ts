@@ -14,7 +14,7 @@ test('full and compact player layouts keep one audio session active',async({page
  }finally{await f.close()}
 });
 
-test('fullscreen control enters and exits document fullscreen without replacing audio',async({page})=>{
+test('player overflow menu omits Stop and Fullscreen and exposes Go to artist/album',async({page})=>{
  const f=await gaplessFixture(page);
- try{await page.goto('/');await page.getByRole('button',{name:'Putar',exact:true}).click();await expect.poll(()=>f.starts.length).toBe(1);await page.getByRole('button',{name:'Opsi pemutar lainnya'}).click();await page.getByRole('menuitem',{name:'Layar penuh'}).click();await expect.poll(()=>page.evaluate(()=>!!document.fullscreenElement)).toBe(true);await page.getByRole('button',{name:'Opsi pemutar lainnya'}).click();await page.getByRole('menuitem',{name:'Layar penuh'}).click();await expect.poll(()=>page.evaluate(()=>!!document.fullscreenElement)).toBe(false);expect(f.starts).toHaveLength(1)}finally{await f.close()}
+ try{await page.goto('/');await page.getByRole('button',{name:'Putar',exact:true}).click();await expect.poll(()=>f.starts.length).toBe(1);await page.getByRole('button',{name:'Opsi pemutar lainnya'}).click();await expect(page.getByRole('menuitem',{name:'Layar penuh'})).toHaveCount(0);await expect(page.getByRole('menuitem',{name:'Stop',exact:true})).toHaveCount(0);await expect(page.getByRole('menuitem',{name:'Buka artis'})).toBeVisible();await expect(page.getByRole('menuitem',{name:'Buka album'})).toBeVisible();expect(f.starts).toHaveLength(1)}finally{await f.close()}
 });
