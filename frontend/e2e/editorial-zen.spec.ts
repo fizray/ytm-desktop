@@ -455,12 +455,22 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   // Playing the restored track automatically enters Full View (NOT OS fullscreen!)
   await page.getByRole("button", { name: "Putar", exact: true }).click();
   await expect(page.locator(".full-player-screen")).toBeVisible();
+  // Wait for sidebar slide-out transition to settle completely off-canvas
+  await expect
+    .poll(() =>
+      page.evaluate(() => Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().right)),
+    )
+    .toBeLessThanOrEqual(0);
   expect(await page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
   await expect(page.locator(".full-player-nav")).toHaveCount(0);
   await expect(page.locator(".queue-item")).toHaveCount(4);
   await expect(page.locator(".queue-duration").first()).toHaveText("4:47");
 
   const playerRectAudit = await page.evaluate(() => {
+    const shell = document.querySelector(".app-shell")!;
+    const sidebar = document.querySelector(".sidebar")!.getBoundingClientRect();
+    const topbar = document.querySelector(".topbar")!.getBoundingClientRect();
+    const playerBar = document.querySelector(".player-bar")!.getBoundingClientRect();
     const main = document.querySelector(".main-content")!.getBoundingClientRect();
     const screen = document.querySelector(".full-player-screen")!.getBoundingClientRect();
     const art = document.querySelector(".full-art")!.getBoundingClientRect();
@@ -468,6 +478,12 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
     const panelRect = panel.getBoundingClientRect();
     const panelStyle = getComputedStyle(panel);
     return {
+      isFullActive: shell.classList.contains("is-full-player-active"),
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      sidebarRight: Math.round(sidebar.right),
+      topbarBottom: Math.round(topbar.bottom),
+      playerBarTop: Math.round(playerBar.top),
       mainWidth: Math.round(main.width),
       screenWidth: Math.round(screen.width),
       screenHeight: Math.round(screen.height),
@@ -482,24 +498,31 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
       artBottom: Math.round(art.bottom),
       panelRadius: parseFloat(panelStyle.borderTopLeftRadius),
       panelRightGap: Math.round(screen.right - panelRect.right),
-      panelTopGap: Math.round(panelRect.top - screen.top),
-      panelBottomGap: Math.round(screen.bottom - panelRect.bottom),
+      panelTop: Math.round(panelRect.top),
+      panelBottom: Math.round(panelRect.bottom),
     };
   });
+  expect(playerRectAudit.isFullActive).toBe(true);
+  // Sidebar slides off-canvas (0 layout width) when Full Player is active
+  expect(playerRectAudit.sidebarRight).toBeLessThanOrEqual(0);
+  // Full-player screen & artwork bleed edge-to-edge behind topbar and bottom player bar
+  expect(playerRectAudit.screenLeft).toBe(0);
+  expect(playerRectAudit.screenTop).toBe(0);
+  expect(playerRectAudit.screenWidth).toBe(playerRectAudit.innerWidth);
+  expect(playerRectAudit.screenBottom).toBe(playerRectAudit.innerHeight);
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.mainWidth);
   expect(playerRectAudit.screenTop).toBe(playerRectAudit.mainTop);
-  // Full-bleed left-side artwork flush top, left, and bottom, spanning ~58-68% width
-  expect(playerRectAudit.artLeft).toBe(playerRectAudit.screenLeft);
-  expect(playerRectAudit.artTop).toBe(playerRectAudit.screenTop);
-  expect(playerRectAudit.artBottom).toBe(playerRectAudit.screenBottom);
+  expect(playerRectAudit.artLeft).toBe(0);
+  expect(playerRectAudit.artTop).toBe(0);
+  expect(playerRectAudit.artBottom).toBe(playerRectAudit.innerHeight);
   expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(
-    Math.round(playerRectAudit.screenWidth * 0.56),
+    Math.round(playerRectAudit.screenWidth * 0.6),
   );
-  // Floating translucent rounded right panel with margins on top, right, bottom
+  // Floating translucent rounded right panel cleanly inset below topbar and above player bar
   expect(playerRectAudit.panelRadius).toBeGreaterThanOrEqual(16);
   expect(playerRectAudit.panelRightGap).toBeGreaterThanOrEqual(12);
-  expect(playerRectAudit.panelTopGap).toBeGreaterThanOrEqual(12);
-  expect(playerRectAudit.panelBottomGap).toBeGreaterThanOrEqual(12);
+  expect(playerRectAudit.panelTop).toBeGreaterThanOrEqual(playerRectAudit.topbarBottom + 10);
+  expect(playerRectAudit.panelBottom).toBeLessThanOrEqual(playerRectAudit.playerBarTop - 10);
 
   // 2) Capture Full View (UP NEXT tab active, no burger button, locked 72px left rail, clean 68px bottom bar)
   await page.screenshot({
@@ -531,8 +554,29 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   await page.getByRole("button", { name: "Open full player" }).click();
   await expect(page.locator(".full-player-screen")).toBeVisible();
 
-  // Navigating to Home from Sidebar closes Full View
-  await page.getByRole("navigation").getByRole("button", { name: "Home", exact: true }).click();
+  // Keyboard focus (:focus-within) reveals the hidden sidebar
+  const homeNavBtn = page.getByRole("navigation").getByRole("button", { name: "Home", exact: true });
+  await homeNavBtn.focus();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().left)),
+    )
+    .toBe(0);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect
+    .poll(() =>
+      page.evaluate(() => Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().right)),
+    )
+    .toBeLessThanOrEqual(0);
+
+  // Hovering left-edge hotspot reveals the sidebar as a floating overlay, and clicking Home closes Full View
+  await page.locator(".sidebar-hover-zone").hover();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().left)),
+    )
+    .toBe(0);
+  await homeNavBtn.click();
   await expect(page.locator(".full-player-screen")).toHaveCount(0);
 
   // Verify Settings Canvas + Warm Light & OLED Pitch Black themes

@@ -23,16 +23,16 @@ describe("Editorial Swiss Zen WCAG AA Contrast & Anti-Slop Guarantees", () => {
     });
   }
 
-  it("enforces Glass Dose Cap: backdrop-filter blur appears ONLY on the bottom player bar and floating full-player panel", () => {
+  it("enforces Glass Dose Cap: backdrop-filter blur appears ONLY on the bottom player bar, floating full-player panel, and hover-revealed full-player sidebar", () => {
     const styleCss = fs.readFileSync(path.resolve(__dirname, "../style.css"), "utf-8");
     const uiCss = fs.readFileSync(path.resolve(__dirname, "./ui.css"), "utf-8");
 
     expect(uiCss).not.toContain("backdrop-filter");
     const blurMatches = styleCss.match(/backdrop-filter\s*:\s*blur\(/g) || [];
-    // Standard + -webkit- prefix on the bottom player bar and the floating full-player glass card
-    expect(blurMatches.length).toBeLessThanOrEqual(4);
+    // Standard + -webkit- prefix on bottom player bar, floating full-player glass card, and hover-revealed full-player sidebar
+    expect(blurMatches.length).toBeLessThanOrEqual(6);
     expect(styleCss).toContain("backdrop-filter: blur(16px)");
-    expect(styleCss).toContain("backdrop-filter: blur(28px) saturate(165%)");
+    expect(styleCss).toContain("backdrop-filter: blur(22px) saturate(140%)");
     expect(styleCss).not.toContain(".queue-panel");
     expect(styleCss).not.toContain(".editorial-dock");
     expect(styleCss).not.toContain(".zen-overlay");

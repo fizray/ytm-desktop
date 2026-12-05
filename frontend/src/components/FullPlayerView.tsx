@@ -19,18 +19,31 @@ function validHex(value: unknown): string | undefined {
     : undefined;
 }
 
-function isNearMonochromeExtreme(hex: string): boolean {
+function parseHexRGB(hex: string): [number, number, number] {
   const raw = hex.slice(1);
   const full =
     raw.length === 3
       ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`
       : raw;
-  const r = parseInt(full.slice(0, 2), 16);
-  const g = parseInt(full.slice(2, 4), 16);
-  const b = parseInt(full.slice(4, 6), 16);
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function isChromaticAmbientColor(hex: string): boolean {
+  const [r, g, b] = parseHexRGB(hex);
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
-  return (max < 24 || min > 232) && max - min < 16;
+  const chroma = max - min;
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  return chroma >= 36 && max >= 44 && luma <= 195;
+}
+
+function colorLuma(hex: string): number {
+  const [r, g, b] = parseHexRGB(hex);
+  return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
 export function resolveArtworkColorStyle(
@@ -48,13 +61,13 @@ export function resolveArtworkColorStyle(
     validHex(colors.key),
     validHex(colors.primary),
     validHex(colors.secondary),
-    validHex(colors.text1),
     validHex(colors.background),
   ].filter((c): c is string => Boolean(c));
 
   const glow =
-    glowCandidates.find((c) => !isNearMonochromeExtreme(c)) ??
-    glowCandidates[0];
+    glowCandidates.find((c) => isChromaticAmbientColor(c)) ??
+    [...glowCandidates].sort((a, b) => colorLuma(a) - colorLuma(b))[0] ??
+    bg;
 
   if (!bg && !glow) return undefined;
   const style: Record<string, string> = {};

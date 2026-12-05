@@ -136,6 +136,14 @@ textarea:focus-visible,
 .font-serif { font-family: Georgia, "Times New Roman", serif; }
 .font-sans { font-family: "Segoe UI Variable", system-ui, sans-serif; }
 
+.app-shell.is-full-player-active {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 60px minmax(0, 1fr);
+  grid-template-areas:
+    "header"
+    "main";
+}
+
 /* Full-width Sticky Topbar */
 .topbar {
   grid-area: header;
@@ -148,6 +156,50 @@ textarea:focus-visible,
   background-color: var(--ui-surface);
   position: relative;
   z-index: 12;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+.app-shell.is-full-player-active .topbar {
+  background-color: color-mix(in srgb, var(--ui-surface) 18%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(8, 10, 14, 0.56) 0%,
+    rgba(8, 10, 14, 0.18) 68%,
+    transparent 100%
+  );
+  border-bottom-color: transparent;
+  z-index: 30;
+}
+.app-shell.is-full-player-active .topbar .search-input {
+  background: rgba(14, 16, 22, 0.34);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.app-shell.is-full-player-active.theme-light .topbar {
+  background-color: color-mix(in srgb, var(--ui-surface) 34%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(250, 249, 247, 0.62) 0%,
+    rgba(250, 249, 247, 0.2) 72%,
+    transparent 100%
+  );
+}
+.app-shell.is-full-player-active.theme-light .topbar .search-input {
+  background: rgba(255, 255, 255, 0.48);
+  border-color: rgba(28, 25, 23, 0.12);
+}
+@media (prefers-color-scheme: light) {
+  .app-shell.is-full-player-active.theme-system .topbar {
+    background-color: color-mix(in srgb, var(--ui-surface) 34%, transparent);
+    background-image: linear-gradient(
+      180deg,
+      rgba(250, 249, 247, 0.62) 0%,
+      rgba(250, 249, 247, 0.2) 72%,
+      transparent 100%
+    );
+  }
+  .app-shell.is-full-player-active.theme-system .topbar .search-input {
+    background: rgba(255, 255, 255, 0.48);
+    border-color: rgba(28, 25, 23, 0.12);
+  }
 }
 .topbar-left {
   display: flex;
@@ -284,7 +336,18 @@ textarea:focus-visible,
   border-color: var(--ui-accent);
 }
 
-/* Left Sidebar Rail (Locked Minimized 72px) */
+/* Invisible left-edge hover trigger when sidebar is hidden in Full Player */
+.sidebar-hover-zone {
+  position: fixed;
+  top: 60px;
+  bottom: 80px;
+  left: 0;
+  width: 16px;
+  z-index: 25;
+  background: transparent;
+}
+
+/* Left Sidebar Rail (Locked Minimized 72px; slides off-canvas in Full Player, reveals on hover/focus) */
 .sidebar {
   grid-area: sidebar;
   background-color: var(--ui-surface);
@@ -296,6 +359,47 @@ textarea:focus-visible,
   overflow-y: auto;
   overflow-x: hidden;
   z-index: 8;
+}
+.app-shell.is-full-player-active .sidebar {
+  position: fixed;
+  top: 60px;
+  bottom: 80px;
+  left: 0;
+  width: var(--sidebar);
+  padding: 12px 8px;
+  border-radius: 0 16px 16px 0;
+  background-color: color-mix(in srgb, var(--ui-surface) 64%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-left: 0;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+  z-index: 26;
+  transform: translateX(-100%);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+.app-shell.is-full-player-active.theme-light .sidebar {
+  background-color: color-mix(in srgb, var(--ui-surface) 74%, transparent);
+  border-color: rgba(28, 25, 23, 0.12);
+  box-shadow: 0 16px 36px rgba(28, 25, 23, 0.14);
+}
+@media (prefers-color-scheme: light) {
+  .app-shell.is-full-player-active.theme-system .sidebar {
+    background-color: color-mix(in srgb, var(--ui-surface) 74%, transparent);
+    border-color: rgba(28, 25, 23, 0.12);
+    box-shadow: 0 16px 36px rgba(28, 25, 23, 0.14);
+  }
+}
+.app-shell.is-full-player-active .sidebar-hover-zone:hover + .sidebar,
+.app-shell.is-full-player-active .sidebar:hover,
+.app-shell.is-full-player-active .sidebar:focus-within {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
 }
 .sidebar nav {
   display: flex;
@@ -420,13 +524,19 @@ textarea:focus-visible,
   min-height: 0;
 }
 .main-content.is-full-player {
-  padding: 0 0 80px;
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  padding: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  position: relative;
+  z-index: 1;
 }
 .main-content.is-full-player > .main-alert {
-  margin: 12px 24px 0;
+  position: relative;
+  z-index: 20;
+  margin: 72px 24px 0;
 }
 .main-alert { margin-bottom: 16px; }
 
@@ -795,7 +905,7 @@ textarea:focus-visible,
   isolation: isolate;
   background: color-mix(
     in srgb,
-    var(--art-bg, var(--art-color, var(--ui-accent))) 24%,
+    var(--art-bg, var(--art-color, var(--ui-accent))) 12%,
     var(--ui-bg)
   );
 }
@@ -803,7 +913,7 @@ textarea:focus-visible,
   background: var(--ui-bg);
 }
 
-/* Living circular ambient blur layer behind the feathered artwork & floating panel */
+/* Subtle ambient blur layer strictly behind the feathered artwork & floating panel */
 .full-player-backdrop {
   position: absolute;
   inset: 0;
@@ -817,16 +927,16 @@ textarea:focus-visible,
 .full-player-backdrop-cover,
 .full-player-backdrop .cover {
   position: absolute;
-  inset: -14%;
-  width: 128%;
-  height: 128%;
+  inset: -16%;
+  width: 132%;
+  height: 132%;
   object-fit: cover;
-  object-position: 36% 50%;
+  object-position: 34% 50%;
   border-radius: 0;
   aspect-ratio: auto;
-  filter: blur(72px) saturate(185%) brightness(0.6);
+  filter: blur(84px) saturate(145%) brightness(0.32) contrast(1.12);
   transform: scale(1.06);
-  opacity: 0.94;
+  opacity: 0.42;
 }
 /* Quarter-size blurred video scaled 4x for GPU-cheap living backdrop */
 .full-player-backdrop-motion {
@@ -838,78 +948,82 @@ textarea:focus-visible,
   transform-origin: 0 0;
   transform: scale(4);
   object-fit: cover;
-  filter: blur(11px) saturate(190%) brightness(0.64);
+  filter: blur(14px) saturate(145%) brightness(0.34) contrast(1.1);
   opacity: 0;
   pointer-events: none;
   transition: opacity 500ms ease;
   will-change: opacity;
 }
 .full-player-backdrop-motion[data-ready="true"] {
-  opacity: 0.95;
+  opacity: 0.44;
 }
 .full-player-backdrop-bloom {
   position: absolute;
   inset: 0;
   background:
     radial-gradient(
-      circle at 56% 48%,
-      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 54%, transparent) 0%,
-      color-mix(in srgb, var(--art-bg, var(--art-color, var(--ui-accent))) 36%, transparent) 46%,
+      ellipse 62% 74% at 72% 50%,
+      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 16%, transparent) 0%,
+      color-mix(in srgb, var(--art-bg, var(--art-color, var(--ui-accent))) 10%, transparent) 46%,
       transparent 82%
     ),
-    radial-gradient(
-      ellipse 68% 84% at 84% 52%,
-      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 34%, transparent) 0%,
-      rgba(8, 10, 14, 0.18) 72%,
-      rgba(8, 10, 14, 0.36) 100%
+    linear-gradient(
+      90deg,
+      rgba(6, 7, 10, 0.2) 0%,
+      rgba(6, 7, 10, 0.44) 56%,
+      rgba(6, 7, 10, 0.64) 100%
     );
 }
 .theme-oled .full-player-backdrop-cover,
 .theme-oled .full-player-backdrop .cover {
-  filter: blur(72px) saturate(175%) brightness(0.5);
+  filter: blur(84px) saturate(135%) brightness(0.24) contrast(1.14);
+  opacity: 0.34;
 }
 .theme-oled .full-player-backdrop-motion {
-  filter: blur(11px) saturate(180%) brightness(0.54);
+  filter: blur(14px) saturate(135%) brightness(0.26) contrast(1.12);
+}
+.theme-oled .full-player-backdrop-motion[data-ready="true"] {
+  opacity: 0.36;
 }
 .theme-light .full-player-backdrop-cover,
 .theme-light .full-player-backdrop .cover {
-  filter: blur(72px) saturate(145%) brightness(1.06);
-  opacity: 0.56;
+  filter: blur(84px) saturate(130%) brightness(1.04);
+  opacity: 0.32;
 }
 .theme-light .full-player-backdrop-motion {
-  filter: blur(11px) saturate(150%) brightness(1.04);
+  filter: blur(14px) saturate(130%) brightness(1.02);
 }
 .theme-light .full-player-backdrop-motion[data-ready="true"] {
-  opacity: 0.58;
+  opacity: 0.34;
 }
 .theme-light .full-player-backdrop-bloom {
   background:
     radial-gradient(
-      circle at 54% 50%,
-      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 32%, transparent) 0%,
-      rgba(250, 249, 247, 0.28) 54%,
-      rgba(250, 249, 247, 0.62) 100%
+      ellipse 62% 74% at 70% 50%,
+      color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 18%, transparent) 0%,
+      rgba(250, 249, 247, 0.38) 54%,
+      rgba(250, 249, 247, 0.72) 100%
     );
 }
 @media (prefers-color-scheme: light) {
   .theme-system .full-player-backdrop-cover,
   .theme-system .full-player-backdrop .cover {
-    filter: blur(72px) saturate(145%) brightness(1.06);
-    opacity: 0.56;
+    filter: blur(84px) saturate(130%) brightness(1.04);
+    opacity: 0.32;
   }
   .theme-system .full-player-backdrop-motion {
-    filter: blur(11px) saturate(150%) brightness(1.04);
+    filter: blur(14px) saturate(130%) brightness(1.02);
   }
   .theme-system .full-player-backdrop-motion[data-ready="true"] {
-    opacity: 0.58;
+    opacity: 0.34;
   }
   .theme-system .full-player-backdrop-bloom {
     background:
       radial-gradient(
-        circle at 54% 50%,
-        color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 32%, transparent) 0%,
-        rgba(250, 249, 247, 0.28) 54%,
-        rgba(250, 249, 247, 0.62) 100%
+        ellipse 62% 74% at 70% 50%,
+        color-mix(in srgb, var(--art-glow, var(--art-color, var(--ui-accent))) 18%, transparent) 0%,
+        rgba(250, 249, 247, 0.38) 54%,
+        rgba(250, 249, 247, 0.72) 100%
       );
   }
 }
@@ -923,14 +1037,14 @@ textarea:focus-visible,
   display: flex;
   justify-content: flex-end;
   align-items: stretch;
-  padding: 20px 24px 20px 0;
+  padding: 76px 24px 96px 0;
 }
 .full-player-hero {
   position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
-  width: clamp(58%, 64%, 68%);
+  width: clamp(62%, 68%, 74%);
   min-width: 0;
   min-height: 0;
   padding: 0;
@@ -950,24 +1064,24 @@ textarea:focus-visible,
   flex-shrink: 0;
   background: transparent;
   box-shadow: none;
-  /* Convex circular feather along the right edge — zero rectangular seam */
+  /* Gentle elliptical right-edge feather keeping top/bottom crisp behind header & dock */
   -webkit-mask-image: radial-gradient(
-    ellipse 94% 114% at 2% 52%,
+    ellipse 96% 126% at 14% 50%,
     #000 0%,
-    #000 62%,
-    rgba(0, 0, 0, 0.88) 72%,
-    rgba(0, 0, 0, 0.52) 82%,
-    rgba(0, 0, 0, 0.16) 91%,
-    transparent 99%
+    #000 66%,
+    rgba(0, 0, 0, 0.9) 76%,
+    rgba(0, 0, 0, 0.56) 86%,
+    rgba(0, 0, 0, 0.18) 94%,
+    transparent 100%
   );
   mask-image: radial-gradient(
-    ellipse 94% 114% at 2% 52%,
+    ellipse 96% 126% at 14% 50%,
     #000 0%,
-    #000 62%,
-    rgba(0, 0, 0, 0.88) 72%,
-    rgba(0, 0, 0, 0.52) 82%,
-    rgba(0, 0, 0, 0.16) 91%,
-    transparent 99%
+    #000 66%,
+    rgba(0, 0, 0, 0.9) 76%,
+    rgba(0, 0, 0, 0.56) 86%,
+    rgba(0, 0, 0, 0.18) 94%,
+    transparent 100%
   );
 }
 .full-art-cover,
@@ -995,7 +1109,7 @@ textarea:focus-visible,
 .full-player-panel {
   position: relative;
   z-index: 2;
-  width: clamp(360px, 35vw, 460px);
+  width: clamp(360px, 34vw, 450px);
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -1004,35 +1118,35 @@ textarea:focus-visible,
   padding-right: 0;
   border-radius: 20px;
   overflow: hidden;
-  background: rgba(12, 14, 20, 0.38);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(10, 12, 16, 0.25);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 20px 56px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 .theme-oled .full-player-panel {
-  background: rgba(6, 7, 10, 0.52);
-  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(6, 7, 10, 0.28);
+  border-color: rgba(255, 255, 255, 0.1);
   box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.65),
+    0 20px 56px rgba(0, 0, 0, 0.54),
     inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 .theme-light .full-player-panel {
-  background: rgba(252, 251, 249, 0.68);
-  border-color: rgba(28, 25, 23, 0.12);
+  background: rgba(252, 251, 249, 0.44);
+  border-color: rgba(28, 25, 23, 0.11);
   box-shadow:
-    0 20px 52px rgba(28, 25, 23, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    0 18px 46px rgba(28, 25, 23, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.64);
 }
 @media (prefers-color-scheme: light) {
   .theme-system .full-player-panel {
-    background: rgba(252, 251, 249, 0.68);
-    border-color: rgba(28, 25, 23, 0.12);
+    background: rgba(252, 251, 249, 0.44);
+    border-color: rgba(28, 25, 23, 0.11);
     box-shadow:
-      0 20px 52px rgba(28, 25, 23, 0.12),
-      inset 0 1px 0 rgba(255, 255, 255, 0.72);
+      0 18px 46px rgba(28, 25, 23, 0.1),
+      inset 0 1px 0 rgba(255, 255, 255, 0.64);
   }
 }
 .no-cover-tint .full-player-panel {
@@ -1337,17 +1451,34 @@ textarea:focus-visible,
 .autoplay-setting strong { font-size: 12.5px; display: block; font-weight: 650; }
 .autoplay-setting small { font-size: 11px; display: block; color: var(--ui-muted); margin-top: 2px; }
 
-/* Blend bottom control bar smoothly when Full Player stage sits above it */
-.app-shell:has(.full-player-screen) .player-bar {
-  background-color: color-mix(in srgb, var(--dock-bg) 82%, transparent);
-  border-top-color: rgba(255, 255, 255, 0.1);
+/* Translucent bottom control bar when Full Player artwork bleeds behind it */
+.app-shell.is-full-player-active .player-bar {
+  background-color: color-mix(in srgb, var(--dock-bg) 22%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(6, 8, 12, 0.08) 0%,
+    rgba(6, 8, 12, 0.56) 100%
+  );
+  border-top-color: rgba(255, 255, 255, 0.06);
 }
-.app-shell.theme-light:has(.full-player-screen) .player-bar {
-  border-top-color: rgba(28, 25, 23, 0.1);
+.app-shell.is-full-player-active.theme-light .player-bar {
+  background-color: color-mix(in srgb, var(--dock-bg) 34%, transparent);
+  background-image: linear-gradient(
+    180deg,
+    rgba(250, 249, 247, 0.16) 0%,
+    rgba(250, 249, 247, 0.62) 100%
+  );
+  border-top-color: rgba(28, 25, 23, 0.07);
 }
 @media (prefers-color-scheme: light) {
-  .app-shell.theme-system:has(.full-player-screen) .player-bar {
-    border-top-color: rgba(28, 25, 23, 0.1);
+  .app-shell.is-full-player-active.theme-system .player-bar {
+    background-color: color-mix(in srgb, var(--dock-bg) 34%, transparent);
+    background-image: linear-gradient(
+      180deg,
+      rgba(250, 249, 247, 0.16) 0%,
+      rgba(250, 249, 247, 0.62) 100%
+    );
+    border-top-color: rgba(28, 25, 23, 0.07);
   }
 }
 
@@ -1895,10 +2026,10 @@ textarea:focus-visible,
 /* Responsive Breakpoints */
 @media (max-width: 1160px) {
   .full-player-stage {
-    padding: 16px 18px 16px 0;
+    padding: 74px 18px 94px 0;
   }
   .full-player-hero {
-    width: 62%;
+    width: 66%;
   }
   .full-player-panel {
     width: clamp(320px, 40vw, 410px);
@@ -1912,7 +2043,7 @@ textarea:focus-visible,
     flex-direction: column;
     justify-content: flex-start;
     gap: 16px;
-    padding: 0 16px 16px;
+    padding: 0 16px 96px;
   }
   .full-player-hero {
     position: relative;

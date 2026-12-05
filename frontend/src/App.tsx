@@ -781,7 +781,9 @@ export default function App() {
   function updateFeatures(patch: Partial<Features>) {
     const next = { ...defaultFeatures, ...features, ...patch };
     setFeatures(next);
-    if (patch.playerMode) setFocusedFull(patch.playerMode === "full");
+    if (patch.playerMode && patch.playerMode !== features.playerMode) {
+      setFocusedFull(patch.playerMode === "full");
+    }
     void api("preferences", next, "PUT").catch(fail);
   }
 
@@ -2309,7 +2311,7 @@ export default function App() {
   return (
     <div
       data-theme={features.theme}
-      className={`app-shell player-${features.playerMode} theme-${features.theme} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
+      className={`app-shell player-${features.playerMode} theme-${features.theme} ${focusedFull ? "is-full-player-active" : ""} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
     >
       {[0, 1].map((slot) => (
         <audio
@@ -2494,6 +2496,10 @@ export default function App() {
           status?.google.connected ? setSettings(true) : setLogin(true)
         }
       />
+
+      {focusedFull && (
+        <div className="sidebar-hover-zone" aria-hidden="true" />
+      )}
 
       <Sidebar
         view={view}
