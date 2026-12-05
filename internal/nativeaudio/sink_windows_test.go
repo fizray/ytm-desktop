@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -124,5 +125,28 @@ func TestDrainExclusivePauseVolumeAndAbortWhilePaused(t *testing.T) {
 	}
 	if elapsed := time.Since(abortStart); elapsed > 300*time.Millisecond {
 		t.Fatalf("Abort while paused took %s, want <300ms", elapsed)
+	}
+}
+
+func TestWinEventConcurrentSignalAndClose(t *testing.T) {
+	for iter := 0; iter < 50; iter++ {
+		ev, err := newWinEvent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(4)
+		for g := 0; g < 4; g++ {
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 100; i++ {
+					ev.signal()
+				}
+			}()
+		}
+		ev.close()
+		ev.close() // idempotent close
+		ev.signal()
+		wg.Wait()
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -143,21 +144,19 @@ func DrainExclusiveControlled(r io.Reader, controls <-chan Control, onFrames fun
 func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(uint64), initialGain float64, initiallyPaused bool) (frames uint64, err error) {
 	// Start pumping PCM into the 2-second ring buffer immediately so decoding
 	// overlaps with WASAPI COM initialization.
-	hDataEvent, err := createAutoResetEvent()
+	dataEvent, err := newWinEvent()
 	if err != nil {
 		return 0, err
 	}
-	defer closeHandle(hDataEvent)
+	defer dataEvent.close()
 
-	hControlEvent, err := createAutoResetEvent()
+	controlEvent, err := newWinEvent()
 	if err != nil {
 		return 0, err
 	}
-	defer closeHandle(hControlEvent)
+	defer controlEvent.close()
 
-	ring := newPCMRingBuffer(defaultRingCapacity, func() {
-		setEvent(hDataEvent)
-	})
+	ring := newPCMRingBuffer(defaultRingCapacity, dataEvent.signal)
 	defer ring.Close()
 	ring.startPump(r)
 
@@ -177,7 +176,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 					}
 					select {
 					case ctrlQueue <- c:
-						setEvent(hControlEvent)
+						controlEvent.signal()
 					case <-stopBridge:
 						if c.Ack != nil {
 							c.Ack <- io.ErrClosedPipe
@@ -331,7 +330,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 			if ctrlQueue == nil {
 				return nil
 			}
-			waitSingle(hControlEvent, waitInfinite)
+			waitSingle(controlEvent.handle(), waitInfinite)
 		}
 		return nil
 	}
@@ -347,7 +346,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 		prebufferBytes = defaultRingCapacity / 2
 	}
 
-	waitHandles := [2]uintptr{hDataEvent, hControlEvent}
+	waitHandles := [2]uintptr{dataEvent.handle(), controlEvent.handle()}
 	for {
 		if err := drainControls(); err != nil {
 			return frames, err
@@ -461,7 +460,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 	if eventDriven {
 		return runEventDrivenLoop(
 			hAudioEvent,
-			hControlEvent,
+			controlEvent.handle(),
 			bufferFrames,
 			eofReached,
 			&paused,
@@ -475,7 +474,7 @@ func DrainExclusiveWithGain(r io.Reader, controls <-chan Control, onFrames func(
 
 	return runTimerDrivenLoop(
 		client,
-		hControlEvent,
+		controlEvent.handle(),
 		bufferFrames,
 		eofReached,
 		&paused,
@@ -752,18 +751,48 @@ func leaveMMCSS(handle uintptr) {
 	}
 }
 
+type winEvent struct {
+	mu     sync.Mutex
+	h      uintptr
+	closed bool
+}
+
+func newWinEvent() (*winEvent, error) {
+	h, err := createAutoResetEvent()
+	if err != nil {
+		return nil, err
+	}
+	return &winEvent{h: h}, nil
+}
+
+func (e *winEvent) handle() uintptr {
+	return e.h
+}
+
+func (e *winEvent) signal() {
+	e.mu.Lock()
+	if !e.closed && e.h != 0 {
+		setEventProc.Call(e.h)
+	}
+	e.mu.Unlock()
+}
+
+func (e *winEvent) close() {
+	e.mu.Lock()
+	if !e.closed && e.h != 0 {
+		e.closed = true
+		closeHandleProc.Call(e.h)
+		e.h = 0
+	}
+	e.mu.Unlock()
+}
+
 func createAutoResetEvent() (uintptr, error) {
 	h, _, err := createEventW.Call(0, 0, 0, 0)
 	if h == 0 {
 		return 0, fmt.Errorf("CreateEventW: %w", err)
 	}
 	return h, nil
-}
-
-func setEvent(h uintptr) {
-	if h != 0 {
-		setEventProc.Call(h)
-	}
 }
 
 func closeHandle(h uintptr) {
