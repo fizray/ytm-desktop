@@ -227,7 +227,6 @@ export const defaultFeatures: Features = {
   artworkDisabled: { spotify: true },
   artworkDisableOnMetered: false,
   artworkMetered: false,
-  artworkMeteredMode: "auto",
   appleMusicStorefront: "us",
   genreEnabled: false,
 };

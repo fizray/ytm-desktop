@@ -292,6 +292,24 @@ func TestStatusOmitsMeteredAndPreferencesPreserveArtworkStorefront(t *testing.T)
 	if prefs.AppleMusicStorefront != "jp" {
 		t.Fatalf("omitted appleMusicStorefront was not preserved: got %q, want %q", prefs.AppleMusicStorefront, "jp")
 	}
+
+	// Retired legacy metered/signature keys from older frontend payloads must be stripped cleanly.
+	legacyPut := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(`{"version":1,"hiddenShelves":[],"theme":"dark","font":"system","playerMode":"full","language":"id","audioCacheBytes":536870912,"imageCacheBytes":134217728,"artworkDisableOnMetered":false,"artworkMetered":false,"artworkMeteredMode":"auto","signatureBaseUrl":""}`))
+	legacyPut.Header.Set("X-YTM-Client", "desktop")
+	lw := httptest.NewRecorder()
+	h.ServeHTTP(lw, legacyPut)
+	if lw.Code != http.StatusOK {
+		t.Fatalf("PUT /api/preferences with legacy metered/signature fields failed: %d (%s)", lw.Code, lw.Body.String())
+	}
+
+	// Truly unknown fields must still be rejected.
+	badPut := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(`{"version":1,"hiddenShelves":[],"theme":"dark","font":"system","playerMode":"full","language":"id","audioCacheBytes":536870912,"imageCacheBytes":134217728,"unexpectedField":true}`))
+	badPut.Header.Set("X-YTM-Client", "desktop")
+	bw := httptest.NewRecorder()
+	h.ServeHTTP(bw, badPut)
+	if bw.Code != http.StatusBadRequest {
+		t.Fatalf("PUT /api/preferences accepted unknown field: %d (%s)", bw.Code, bw.Body.String())
+	}
 }
 
 func TestPreferencesOLEDThemeAndCoverTintPersistence(t *testing.T) {

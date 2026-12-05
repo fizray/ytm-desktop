@@ -266,9 +266,17 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		raw, e := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 		_ = r.Body.Close()
 		provided := map[string]json.RawMessage{}
-		d := json.NewDecoder(bytes.NewReader(raw))
+		if e != nil || json.Unmarshal(raw, &provided) != nil {
+			failure(w, 400, errors.New("Pengaturan tidak valid"))
+			return
+		}
+		for _, legacyKey := range []string{"artworkDisableOnMetered", "artworkMetered", "artworkMeteredMode", "signatureBaseUrl"} {
+			delete(provided, legacyKey)
+		}
+		sanitized, e := json.Marshal(provided)
+		d := json.NewDecoder(bytes.NewReader(sanitized))
 		d.DisallowUnknownFields()
-		if e != nil || d.Decode(&v) != nil || json.Unmarshal(raw, &provided) != nil {
+		if e != nil || d.Decode(&v) != nil {
 			failure(w, 400, errors.New("Pengaturan tidak valid"))
 			return
 		}
