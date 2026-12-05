@@ -20,7 +20,10 @@ export function PlayerScrubber({
   const displayPos = seekPreview ?? position;
 
   return (
-    <div className="seek-row player-edge-scrubber">
+    <div
+      className="seek-row player-edge-scrubber"
+      onClick={(event) => event.stopPropagation()}
+    >
       <Slider
         aria-label="Posisi pemutaran"
         label={time}

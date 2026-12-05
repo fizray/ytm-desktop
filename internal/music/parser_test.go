@@ -236,3 +236,65 @@ func TestPlaylistItemOwnershipAndCapabilityParsing(t *testing.T) {
 		t.Fatalf("unknown playlist item should have nil capabilities: %+v", unk)
 	}
 }
+
+func TestPlaylistPanelAndItemBrowseIDExtraction(t *testing.T) {
+	const panelFixture = `{
+		"playlistPanelRenderer": {
+			"contents": [{
+				"playlistPanelVideoRenderer": {
+					"videoId": "lesalpx1234",
+					"title": {"runs": [{"text": "LesAlpx"}]},
+					"longBylineText": {
+						"runs": [
+							{"text": "Floating Points", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_FP", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}},
+							{"text": " • "},
+							{"text": "Crush", "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_CRUSH", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}}},
+							{"text": " • "},
+							{"text": "2019"}
+						]
+					},
+					"lengthText": {"simpleText": "4:43"}
+				}
+			}]
+		}
+	}`
+	var panelData any
+	if err := json.Unmarshal([]byte(panelFixture), &panelData); err != nil {
+		t.Fatal(err)
+	}
+	page := ParsePage(panelData, "Radio", false)
+	if len(page.Items) != 1 {
+		t.Fatalf("expected 1 panel item, got %+v", page.Items)
+	}
+	it := page.Items[0]
+	if it.Artist != "Floating Points" || it.ArtistBrowseID != "UC_FP" || it.Album != "Crush" || it.AlbumBrowseID != "MPREb_CRUSH" || it.Year != 2019 {
+		t.Fatalf("panel metadata mismatch: %+v", it)
+	}
+
+	const twoRowMenuFixture = `{
+		"musicTwoRowItemRenderer": {
+			"title": {"runs": [{"text": "Original Me", "navigationEndpoint": {"watchEndpoint": {"videoId": "origme12345"}}}]},
+			"subtitle": {"runs": [{"text": "Sān-Z, HOYO-MiX"}]},
+			"menu": {
+				"menuRenderer": {
+					"items": [
+						{"menuNavigationItemRenderer": {"text": {"runs": [{"text": "Go to artist"}]}, "navigationEndpoint": {"browseEndpoint": {"browseId": "UC_SANZ", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}}},
+						{"menuNavigationItemRenderer": {"text": {"runs": [{"text": "Go to album"}]}, "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_LYRA", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}}}}
+					]
+				}
+			}
+		}
+	}`
+	var twoRowData any
+	if err := json.Unmarshal([]byte(twoRowMenuFixture), &twoRowData); err != nil {
+		t.Fatal(err)
+	}
+	homePage := ParsePage(twoRowData, "Home", true)
+	if len(homePage.Items) != 1 {
+		t.Fatalf("expected 1 home item, got %+v", homePage.Items)
+	}
+	hi := homePage.Items[0]
+	if hi.ArtistBrowseID != "UC_SANZ" || hi.AlbumBrowseID != "MPREb_LYRA" {
+		t.Fatalf("two-row menu browse IDs missing: %+v", hi)
+	}
+}

@@ -93,13 +93,17 @@ export function FullPlayerView({
     return () => document.removeEventListener("visibilitychange", syncVideo);
   }, [showMotion, artwork?.motionUrl, reduceMotion]);
 
-  const queueSourceLabel = item?.album
-    ? item.album
-    : item?.title
+  const hasRecommended = queue.some((entry) => entry.recommended);
+  const queueSourceLabel =
+    hasRecommended && item?.title
       ? `${item.title} Mix`
-      : en
-        ? "Play queue"
-        : "Urutan pemutaran";
+      : item?.album
+        ? item.album
+        : item?.title
+          ? `${item.title} Mix`
+          : en
+            ? "Play queue"
+            : "Urutan pemutaran";
 
   return (
     <section
@@ -270,7 +274,7 @@ export function FullPlayerView({
               </div>
             </TabPanel>
 
-            <TabPanel value="lyrics" className="full-player-tab-panel full-player-pad">
+            <TabPanel value="lyrics" className="full-player-tab-panel full-player-lyrics-panel">
               <LyricsPanel
                 item={item}
                 seek={seek}
