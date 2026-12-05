@@ -106,3 +106,62 @@ func TestAlbumLibraryDoesNotInventConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func TestAlbumBrowseReturnsHeaderMetadataAndEnrichedTracks(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fixture = `{
+		"contents": {
+			"twoColumnBrowseResultsRenderer": {
+				"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{
+					"musicResponsiveHeaderRenderer": {
+						"title": {"runs": [{"text": "Crush"}]},
+						"subtitle": {"runs": [{"text": "Album"}, {"text": " • "}, {"text": "2019"}]},
+						"secondSubtitle": {"runs": [{"text": "1 song"}, {"text": " • "}, {"text": "4 minutes"}]},
+						"straplineTextOne": {"runs": [{"text": "Floating Points", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCHLmGIlqt6qD8JlWIlWhs0A", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}}]},
+						"straplineThumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/avatar=w120-h120", "width": 120}]}}},
+						"thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://yt3.googleusercontent.com/cover=w544-h544", "width": 544}]}}},
+						"buttons": [{"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchPlaylistEndpoint": {"playlistId": "OLAK5uy_crush"}}}}]
+					}
+				}]}}}}],
+				"secondaryContents": {"sectionListRenderer": {"contents": [{
+					"musicShelfRenderer": {"contents": [{
+						"musicResponsiveListItemRenderer": {
+							"flexColumns": [
+								{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Falaise", "navigationEndpoint": {"watchEndpoint": {"videoId": "xJfpOgQcq9I"}}}]}}},
+								{"musicResponsiveListItemFlexColumnRenderer": {"text": {}}},
+								{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "553K plays"}]}}}
+							],
+							"fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "3:55"}]}}}]
+						}
+					}]}
+				}]}}
+			}
+		}
+	}`
+	b.Music.HTTP = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fixture))}, nil
+	})}
+	r := httptest.NewRequest("GET", "/api/browse?id=MPREb_rUHtbYue3u3", nil)
+	r.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	b.Handler(nil).ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("browse failed: %d %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`"title":"Crush"`,
+		`"artist":"Floating Points"`,
+		`"artistBrowseId":"UCHLmGIlqt6qD8JlWIlWhs0A"`,
+		`"thumbnail":"https://yt3.googleusercontent.com/cover=w544-h544"`,
+		`"browseId":"MPREb_rUHtbYue3u3"`,
+		`"plays":"553K plays"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("album browse JSON missing %s: %s", want, body)
+		}
+	}
+}

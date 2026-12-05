@@ -42,8 +42,6 @@ type Backend struct {
 	LocalHistory      *store.ListeningHistoryStore
 	Features          Features
 	lbEnabledRevision uint64
-	catalogMu         sync.Mutex
-	searchHistory     []string
 	Lyrics            *lyrics.Service
 	Translator        *lyrics.Translator
 	Artwork           *artwork.Service
@@ -378,10 +376,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		b.mu.Lock()
 		features := b.Features
 		b.mu.Unlock()
-		b.catalogMu.Lock()
-		searchHistory := append([]string{}, b.searchHistory...)
-		b.catalogMu.Unlock()
-		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history), "features": features, "artworkPreferences": artworkPreferencesFrom(features), "searchHistory": searchHistory})
+		jsonOut(w, map[string]any{"version": 1, "state": state, "listeningHistory": json.RawMessage(history), "features": features, "artworkPreferences": artworkPreferencesFrom(features)})
 	})
 	mux.HandleFunc("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
@@ -424,14 +419,6 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			}
 			artworkPrefs.apply(&v.Features)
 		}
-		newSearchHistoryPresent := len(v.SearchHistory) > 0
-		var importedSearch []string
-		if newSearchHistoryPresent {
-			if string(v.SearchHistory) == "null" || json.Unmarshal(v.SearchHistory, &importedSearch) != nil || validateSearchHistory(importedSearch) != nil {
-				failure(w, 400, errors.New("search history invalid"))
-				return
-			}
-		}
 		if newArtworkPrefsPresent && v.Features.Validate() != nil {
 			failure(w, 400, errors.New("Berkas backup tidak valid"))
 			return
@@ -445,12 +432,9 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		b.historyMu.Lock()
 		defer b.historyMu.Unlock()
-		b.catalogMu.Lock()
-		defer b.catalogMu.Unlock()
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		oldFeatures := b.Features
-		oldSearchHistory := append([]string(nil), b.searchHistory...)
 		if !newArtworkPrefsPresent {
 			artworkPrefs = artworkPreferencesFrom(oldFeatures)
 			artworkPrefs.apply(&v.Features)
@@ -469,17 +453,14 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 500, e)
 			return
 		}
-		if !newSearchHistoryPresent {
-			importedSearch = oldSearchHistory
-		}
-		if e = b.Store.WriteBatch(map[string]any{"state.json": v.State, "features.json": v.Features, "artwork-preferences.json": artworkPreferencesFrom(v.Features), "search-history.json": importedSearch}); e != nil {
+		if e = b.Store.WriteBatch(map[string]any{"state.json": v.State, "features.json": v.Features, "artwork-preferences.json": artworkPreferencesFrom(v.Features)}); e != nil {
 			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
 			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
 			failure(w, 500, e)
 			return
 		}
 		if e = b.LocalHistory.Import(v.ListeningHistory); e != nil {
-			rollbackErr := b.Store.WriteBatch(map[string]any{"state.json": oldState, "features.json": oldFeatures, "artwork-preferences.json": artworkPreferencesFrom(oldFeatures), "search-history.json": oldSearchHistory})
+			rollbackErr := b.Store.WriteBatch(map[string]any{"state.json": oldState, "features.json": oldFeatures, "artwork-preferences.json": artworkPreferencesFrom(oldFeatures)})
 			_ = b.Resolver.SetAudioCacheLimit(oldFeatures.AudioCacheBytes)
 			_ = b.ImageCache.SetLimit(oldFeatures.ImageCacheBytes)
 			if rollbackErr != nil {
@@ -489,7 +470,6 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			return
 		}
 		b.installFeaturesLocked(v.Features)
-		b.searchHistory = importedSearch
 		jsonOut(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("POST /api/native-media", func(w http.ResponseWriter, r *http.Request) {
@@ -603,7 +583,6 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			failure(w, 502, e)
 			return
 		}
-		b.recordSearch(q)
 		jsonOut(w, music.ParsePage(raw, "Hasil pencarian", b.Music.Session().Cookies != ""))
 	})
 	mux.HandleFunc("GET /api/browse", func(w http.ResponseWriter, r *http.Request) {
@@ -632,6 +611,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 			return
 		}
 		page := music.ParsePage(raw, "Pilihan musik", personal)
+		music.EnsureAlbumBrowseMetadata(&page, raw, id)
 		if id == "VLLM" {
 			for i := range page.Items {
 				page.Items[i].Liked = true
@@ -1008,6 +988,12 @@ func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json
 	}
 	if _, ok := raw["lyricsBlurInactive"]; !ok {
 		v.LyricsBlurInactive = previous.LyricsBlurInactive
+	}
+	if _, ok := raw["lyricsRomanizeEnabled"]; !ok {
+		v.LyricsRomanizeEnabled = previous.LyricsRomanizeEnabled
+	}
+	if _, ok := raw["lyricsTranslationEnabled"]; !ok {
+		v.LyricsTranslationEnabled = previous.LyricsTranslationEnabled
 	}
 	if _, ok := raw["lyricsOffsetSeconds"]; !ok {
 		v.LyricsOffsetSeconds = previous.LyricsOffsetSeconds

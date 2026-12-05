@@ -33,6 +33,8 @@ type Features struct {
 	LyricsDisabled             map[string]bool `json:"lyricsDisabled"`
 	LyricsPreferWords          bool            `json:"lyricsPreferWords"`
 	LyricsBlurInactive         bool            `json:"lyricsBlurInactive"`
+	LyricsRomanizeEnabled      bool            `json:"lyricsRomanizeEnabled"`
+	LyricsTranslationEnabled   bool            `json:"lyricsTranslationEnabled"`
 	LyricsOffsetSeconds        int             `json:"lyricsOffsetSeconds"`
 	LyricsTranslationURL       string          `json:"lyricsTranslationUrl"`
 	LyricsTranslationTarget    string          `json:"lyricsTranslationTarget"`

@@ -326,16 +326,37 @@ func TestLyricsOffsetPreferenceKeepsAPITimestampsRaw(t *testing.T) {
 		}
 	}
 
-	// Imported .lrc timestamps must also remain raw while offsetSeconds != 0.
+	// Local lyrics import route has been removed.
 	w := request("POST", "/api/lyrics/import?filename=fixture.lrc", "[00:10.00]Hello world")
-	if w.Code != 200 {
-		t.Fatalf("POST /api/lyrics/import failed: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected POST /api/lyrics/import to be removed (404), got %d %s", w.Code, w.Body.String())
 	}
-	var imported lyrics.Document
-	if err := json.Unmarshal(w.Body.Bytes(), &imported); err != nil {
+}
+
+func TestLyricsRomanizeAndTranslationEnabledPreferencesPersist(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(imported.Lines) != 1 || imported.Lines[0].Start != rawStart {
-		t.Fatalf("imported lyrics timestamp not raw: %+v", imported)
+	h := b.Handler(nil)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-YTM-Client", "desktop")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	w := request("PUT", "/api/lyrics/preferences", `{"providers":["lrclib","youtube-music"],"disabled":{},"preferWords":true,"offsetSeconds":0,"blurInactive":false,"romanizeEnabled":true,"translationEnabled":true}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"romanizeEnabled":true`) || !strings.Contains(w.Body.String(), `"translationEnabled":true`) {
+		t.Fatalf("PUT lyrics toggles failed: %d %s", w.Code, w.Body.String())
+	}
+	reopened, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := reopened.featureSnapshot()
+	if !snap.LyricsRomanizeEnabled || !snap.LyricsTranslationEnabled || snap.LyricsBlurInactive {
+		t.Fatalf("lyrics toggles did not persist: %+v", snap)
 	}
 }

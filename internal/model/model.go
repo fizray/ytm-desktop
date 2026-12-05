@@ -29,6 +29,7 @@ type Item struct {
 	ReleaseDate         string `json:"releaseDate,omitempty"`
 	Year                int    `json:"year,omitempty"`
 	ViewCount           *int64 `json:"viewCount,omitempty"`
+	Plays               string `json:"plays,omitempty"`
 	LikeCount           *int64 `json:"likeCount,omitempty"`
 	CommentCount        *int64 `json:"commentCount,omitempty"`
 	MusicVideoType      string `json:"musicVideoType,omitempty"`
@@ -58,15 +59,34 @@ type Shelf struct {
 	Params   string `json:"params,omitempty"`
 }
 
+type AlbumMeta struct {
+	Title          string `json:"title,omitempty"`
+	Artist         string `json:"artist,omitempty"`
+	ArtistBrowseID string `json:"artistBrowseId,omitempty"`
+	ArtistAvatar   string `json:"artistAvatar,omitempty"`
+	Thumbnail      string `json:"thumbnail,omitempty"`
+	Type           string `json:"type,omitempty"`
+	Year           int    `json:"year,omitempty"`
+	TrackCount     int    `json:"trackCount,omitempty"`
+	DurationText   string `json:"durationText,omitempty"`
+	Subtitle       string `json:"subtitle,omitempty"`
+	SecondSubtitle string `json:"secondSubtitle,omitempty"`
+	Description    string `json:"description,omitempty"`
+	BrowseID       string `json:"browseId,omitempty"`
+	PlaylistID     string `json:"playlistId,omitempty"`
+	LibrarySaved   *bool  `json:"librarySaved,omitempty"`
+}
+
 type Page struct {
-	Title        string  `json:"title"`
-	Shelves      []Shelf `json:"shelves"`
-	Items        []Item  `json:"items"`
-	Personal     bool    `json:"personal"`
-	Continuation string  `json:"continuation,omitempty"`
-	Editable     *bool   `json:"editable,omitempty"`
-	CanReorder   *bool   `json:"canReorder,omitempty"`
-	CanDelete    *bool   `json:"canDelete,omitempty"`
+	Title        string     `json:"title"`
+	Shelves      []Shelf    `json:"shelves"`
+	Items        []Item     `json:"items"`
+	Personal     bool       `json:"personal"`
+	Continuation string     `json:"continuation,omitempty"`
+	Album        *AlbumMeta `json:"album,omitempty"`
+	Editable     *bool      `json:"editable,omitempty"`
+	CanReorder   *bool      `json:"canReorder,omitempty"`
+	CanDelete    *bool      `json:"canDelete,omitempty"`
 }
 
 type State struct {

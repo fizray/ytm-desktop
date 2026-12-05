@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -256,11 +258,15 @@ func TestAPIRejectsCrossOriginAndKeepsSecretsPrivate(t *testing.T) {
 	}
 }
 
-func TestStatusOmitsMeteredAndPreferencesPreserveArtworkStorefront(t *testing.T) {
-	b, err := New(t.TempDir())
+func TestStatusOmitsMeteredPreferencesAndSearchNoHistory(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.Music.HTTP = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"contents":[]}`)), Header: make(http.Header)}, nil
+	})}
 	h := b.Handler(nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
@@ -309,6 +315,25 @@ func TestStatusOmitsMeteredAndPreferencesPreserveArtworkStorefront(t *testing.T)
 	h.ServeHTTP(bw, badPut)
 	if bw.Code != http.StatusBadRequest {
 		t.Fatalf("PUT /api/preferences accepted unknown field: %d (%s)", bw.Code, bw.Body.String())
+	}
+
+	sreq := httptest.NewRequest(http.MethodGet, "/api/search?q=floating+points", nil)
+	sreq.Header.Set("X-YTM-Client", "desktop")
+	sw := httptest.NewRecorder()
+	h.ServeHTTP(sw, sreq)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("search failed: %d %s", sw.Code, sw.Body.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "search-history.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("search should not create search-history.json, statErr=%v", statErr)
+	}
+
+	hreq := httptest.NewRequest(http.MethodGet, "/api/search-history", nil)
+	hreq.Header.Set("X-YTM-Client", "desktop")
+	hw := httptest.NewRecorder()
+	h.ServeHTTP(hw, hreq)
+	if hw.Code != http.StatusNotFound {
+		t.Fatalf("expected /api/search-history to be removed (404), got %d", hw.Code)
 	}
 }
 
