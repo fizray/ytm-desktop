@@ -1026,17 +1026,44 @@ export default function App() {
   }, [state.volume]);
 
   function isListenAgainContext(item: Item, context: Item[]): boolean {
-    if (view.type !== "home" || !page?.shelves.length || context.length <= 1) {
-      return false;
+    if (!context.length) return false;
+    const isListenAgainTitle = (title?: string) =>
+      /listen\s*again|dengarkan\s*lagi/i.test(title || "");
+
+    // 1. Library "Listen again" pins (AccountPins)
+    if (
+      view.type === "library" &&
+      (item.pinnedToListenAgain ||
+        context.some((entry) => entry.pinnedToListenAgain) ||
+        libraryTab !== "songs" ||
+        !page?.items.some((entry) => entry.id === item.id))
+    ) {
+      return true;
     }
-    const listenAgainShelf = page.shelves.find(
-      (shelf) =>
-        /listen\s*again|dengarkan\s*lagi/i.test(shelf.title) &&
-        shelf.items.some((entry) => entry.id === item.id),
-    );
-    if (!listenAgainShelf) return false;
-    const shelfIDs = new Set(listenAgainShelf.items.map((entry) => entry.id));
-    return context.every((entry) => shelfIDs.has(entry.id));
+
+    // 2. Listen Again "See all" browse page
+    if (
+      view.type === "browse" &&
+      (view.id === "FEmusic_listen_again" ||
+        isListenAgainTitle(view.title) ||
+        isListenAgainTitle(page?.title))
+    ) {
+      return true;
+    }
+
+    // 3. Home "Listen again" shelf (including 1-item shelves)
+    if (view.type === "home" && page?.shelves.length) {
+      const listenAgainShelf = page.shelves.find(
+        (shelf) =>
+          isListenAgainTitle(shelf.title) &&
+          shelf.items.some((entry) => entry.id === item.id),
+      );
+      if (!listenAgainShelf) return false;
+      const shelfIDs = new Set(listenAgainShelf.items.map((entry) => entry.id));
+      return context.every((entry) => shelfIDs.has(entry.id));
+    }
+
+    return false;
   }
 
   function begin(item: Item, context: Item[], mix = false) {

@@ -18,6 +18,7 @@ export type Item = {
   queueSource?: "manual";
   musicVideoType?: string;
   audioCounterpartId?: string;
+  pinnedToListenAgain?: boolean;
   releaseDate?: string;
   year?: number;
   viewCount?: number;
