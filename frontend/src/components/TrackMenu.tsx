@@ -1,12 +1,14 @@
 import {
   ArrowDown,
   ArrowUp,
+  Disc3,
   Ellipsis,
   Heart,
   ListEnd,
   ListMusic,
   Plus,
   Trash2,
+  UserRound,
 } from "lucide-react";
 import { Menu, MenuDivider, MenuItem } from "../ui";
 import { t } from "../i18n";
@@ -35,6 +37,8 @@ export type TrackMenuProps = {
   onReorderPlaylist: (item: Item, beforeSetVideoId: string) => void;
   onMoveQueue: (from: number, to: number) => void;
   onRemoveQueue: (index: number) => void;
+  onGoToArtist?: (item: Item) => void;
+  onGoToAlbum?: (item: Item) => void;
 };
 
 export function TrackMenu({
@@ -59,6 +63,8 @@ export function TrackMenu({
   onReorderPlaylist,
   onMoveQueue,
   onRemoveQueue,
+  onGoToArtist,
+  onGoToAlbum,
 }: TrackMenuProps) {
   const albumIsSaved = albumSaved[item.id] ?? item.librarySaved;
   const albumBrowseID = item.browseId?.startsWith("MPRE")
@@ -205,8 +211,31 @@ export function TrackMenu({
             leftSection={<Plus size={15} />}
             onClick={() => onChoosePlaylist(item)}
           >
-            Tambahkan ke playlist
+            {t(language, "saveToPlaylist")}
           </MenuItem>
+          {(onGoToAlbum || onGoToArtist) && (
+            <>
+              <MenuDivider />
+              {onGoToAlbum && (
+                <MenuItem
+                  leftSection={<Disc3 size={15} />}
+                  disabled={!item.albumBrowseId}
+                  onClick={() => item.albumBrowseId && onGoToAlbum(item)}
+                >
+                  {t(language, "goToAlbum")}
+                </MenuItem>
+              )}
+              {onGoToArtist && (
+                <MenuItem
+                  leftSection={<UserRound size={15} />}
+                  disabled={!item.artistBrowseId}
+                  onClick={() => item.artistBrowseId && onGoToArtist(item)}
+                >
+                  {t(language, "goToArtist")}
+                </MenuItem>
+              )}
+            </>
+          )}
           {item.setVideoId &&
             viewId?.startsWith("VL") &&
             viewId !== "VLLM" &&

@@ -87,6 +87,98 @@ func endpoint(v any) (video, browse, playlist, kind string) {
 	})
 	return
 }
+func extractMenuBrowseIDs(menu any) (artistBrowseID, albumBrowseID string) {
+	walk(menu, func(m map[string]any) bool {
+		if artistBrowseID != "" && albumBrowseID != "" {
+			return true
+		}
+		if b := object(m["browseEndpoint"]); len(b) > 0 {
+			bid := str(b["browseId"])
+			pageType := str(nested(b, "browseEndpointContextSupportedConfigs", "browseEndpointContextMusicConfig", "pageType"))
+			if bid != "" {
+				if artistBrowseID == "" && (strings.Contains(pageType, "ARTIST") || strings.HasPrefix(bid, "UC")) {
+					artistBrowseID = bid
+				}
+				if albumBrowseID == "" && (strings.Contains(pageType, "ALBUM") || strings.HasPrefix(bid, "MPRE")) {
+					albumBrowseID = bid
+				}
+			}
+		}
+		return false
+	})
+	return
+}
+
+func parseBylineRuns(node any) (artist, artistBrowseID, album, albumBrowseID, releaseDate string, year int) {
+	artists := []string{}
+	for _, rawRun := range arr(object(node)["runs"]) {
+		run := object(rawRun)
+		label := strings.TrimSpace(str(run["text"]))
+		if label == "" || label == "•" || label == "·" || label == "," || label == "&" {
+			continue
+		}
+		_, bid, _, pageType := endpoint(run["navigationEndpoint"])
+		if strings.Contains(pageType, "ARTIST") || (pageType == "" && strings.HasPrefix(bid, "UC")) {
+			artists = append(artists, label)
+			if artistBrowseID == "" && bid != "" {
+				artistBrowseID = bid
+			}
+			continue
+		}
+		if strings.Contains(pageType, "ALBUM") || (pageType == "" && strings.HasPrefix(bid, "MPRE")) {
+			if album == "" {
+				album = label
+			}
+			if albumBrowseID == "" && bid != "" {
+				albumBrowseID = bid
+			}
+			continue
+		}
+		if year == 0 && len(label) == 4 {
+			if y, err := strconv.Atoi(label); err == nil && y >= 1900 && y <= 2099 {
+				year = y
+				releaseDate = label
+			}
+		}
+	}
+	if len(artists) > 0 {
+		artist = strings.Join(artists, ", ")
+		return
+	}
+	rawText := strings.TrimSpace(text(node))
+	if rawText == "" {
+		return
+	}
+	parts := strings.Split(strings.ReplaceAll(rawText, " · ", " • "), " • ")
+	filtered := make([]string, 0, len(parts))
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" || p == "Song" || p == "Video" {
+			continue
+		}
+		if len(p) == 4 {
+			if y, err := strconv.Atoi(p); err == nil && y >= 1900 && y <= 2099 {
+				if year == 0 {
+					year = y
+					releaseDate = p
+				}
+				continue
+			}
+		}
+		if duration(p) > 0 {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	if len(filtered) > 0 {
+		artist = filtered[0]
+	}
+	if len(filtered) > 1 && album == "" {
+		album = filtered[1]
+	}
+	return
+}
+
 func parseItem(v any, responsive bool) model.Item {
 	m := object(v)
 	item := model.Item{Kind: "song"}
@@ -132,12 +224,18 @@ func parseItem(v any, responsive bool) model.Item {
 		for _, node := range metadataNodes {
 			for _, rawRun := range arr(object(node)["runs"]) {
 				run := object(rawRun)
-				_, _, _, pageType := endpoint(run["navigationEndpoint"])
+				_, browseID, _, pageType := endpoint(run["navigationEndpoint"])
 				if strings.Contains(pageType, "ARTIST") {
 					artists = append(artists, str(run["text"]))
+					if item.ArtistBrowseID == "" && browseID != "" {
+						item.ArtistBrowseID = browseID
+					}
 				}
 				if strings.Contains(pageType, "ALBUM") {
 					item.Album = str(run["text"])
+					if item.AlbumBrowseID == "" && browseID != "" {
+						item.AlbumBrowseID = browseID
+					}
 				}
 			}
 		}
@@ -179,6 +277,15 @@ func parseItem(v any, responsive bool) model.Item {
 		item.Artist = text(subtitleNode)
 	} else {
 		item.PinnedToListenAgain = ParseListenAgainPin(m["menu"])
+		if item.ArtistBrowseID == "" || item.AlbumBrowseID == "" {
+			menuArtist, menuAlbum := extractMenuBrowseIDs(m["menu"])
+			if item.ArtistBrowseID == "" {
+				item.ArtistBrowseID = menuArtist
+			}
+			if item.AlbumBrowseID == "" {
+				item.AlbumBrowseID = menuAlbum
+			}
+		}
 	}
 	for _, p := range strings.Split(strings.ReplaceAll(text(subtitleNode), " · ", " • "), " • ") {
 		if n := duration(p); n > 0 {
@@ -271,7 +378,44 @@ func ParsePage(data any, title string, personal bool) model.Page {
 				id := str(r["videoId"])
 				if id != "" {
 					liked, _ := ParseLikeStatus(r["menu"])
-					out = append(out, model.Item{ID: id, Title: text(r["title"]), Artist: text(r["longBylineText"]), Thumbnail: thumbnail(r["thumbnail"]), Duration: duration(text(r["lengthText"])), Kind: "song", Liked: liked})
+					meta := metadataFromRenderer(r)
+					artist, artistBrowseID, album, albumBrowseID, releaseDate, year := parseBylineRuns(r["longBylineText"])
+					if artist == "" {
+						artist = text(r["shortBylineText"])
+					}
+					if artist == "" {
+						artist = text(r["longBylineText"])
+					}
+					if artistBrowseID == "" || albumBrowseID == "" {
+						menuArtist, menuAlbum := extractMenuBrowseIDs(r["menu"])
+						if artistBrowseID == "" {
+							artistBrowseID = menuArtist
+						}
+						if albumBrowseID == "" {
+							albumBrowseID = menuAlbum
+						}
+					}
+					if meta.Year > 0 {
+						year = meta.Year
+					}
+					if meta.ReleaseDate != "" {
+						releaseDate = meta.ReleaseDate
+					}
+					out = append(out, model.Item{
+						ID:             id,
+						Title:          text(r["title"]),
+						Artist:         artist,
+						ArtistBrowseID: artistBrowseID,
+						Album:          album,
+						AlbumBrowseID:  albumBrowseID,
+						ReleaseDate:    releaseDate,
+						Year:           year,
+						MusicVideoType: meta.MusicVideoType,
+						Thumbnail:      thumbnail(r["thumbnail"]),
+						Duration:       duration(text(r["lengthText"])),
+						Kind:           "song",
+						Liked:          liked,
+					})
 				}
 				return true
 			}

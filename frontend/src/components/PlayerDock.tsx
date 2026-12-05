@@ -1,9 +1,11 @@
+import type React from "react";
 import {
-  Activity,
   AlertCircle,
+  Disc3,
   Heart,
+  ListEnd,
+  ListMusic,
   ListPlus,
-  Maximize,
   MoreVertical,
   Pause,
   Play,
@@ -12,7 +14,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Square,
+  UserRound,
   Volume2,
   VolumeX,
   X,
@@ -53,10 +55,11 @@ export type PlayerDockProps = {
   onCycleRepeat: () => void;
   onCommitSeek: (seconds: number) => void;
   onToggleExclusive: (enabled: boolean) => void;
-  onStop: () => void;
-  onFullscreen: () => void;
-  onOpenTelemetry: () => void;
   onAddToPlaylist: () => void;
+  onPlayNext: (item: Item) => void;
+  onAddToQueue: (item: Item) => void;
+  onGoToArtist: (item: Item) => void;
+  onGoToAlbum: (item: Item) => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
   onRetryPlay: () => void;
@@ -92,24 +95,63 @@ export function PlayerDock({
   onCycleRepeat,
   onCommitSeek,
   onToggleExclusive,
-  onStop,
-  onFullscreen,
-  onOpenTelemetry,
   onAddToPlaylist,
+  onPlayNext,
+  onAddToQueue,
+  onGoToArtist,
+  onGoToAlbum,
   onVolumeChange,
   onToggleMute,
   onRetryPlay,
   onDismissError,
 }: PlayerDockProps) {
   const en = language === "en";
-  const trackSubtitle = current
-    ? [current.artist, current.album, current.releaseDate || current.year || artworkYear]
-        .filter(Boolean)
-        .join(" · ")
-    : "ytmd";
+  const yearLabel = current
+    ? String(current.releaseDate || current.year || artworkYear || "").trim()
+    : "";
+
+  const metaParts: Array<
+    | { key: string; label: string; onClick?: () => void }
+  > = [];
+  if (current) {
+    if (current.artist) {
+      metaParts.push({
+        key: "artist",
+        label: current.artist,
+        onClick: current.artistBrowseId ? () => onGoToArtist(current) : undefined,
+      });
+    }
+    if (current.album) {
+      metaParts.push({
+        key: "album",
+        label: current.album,
+        onClick: current.albumBrowseId ? () => onGoToAlbum(current) : undefined,
+      });
+    }
+    if (yearLabel) {
+      metaParts.push({ key: "year", label: yearLabel });
+    }
+  }
+
+  function handleBarClick(event: React.MouseEvent<HTMLElement>) {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest(
+        'button, a, input, [role="slider"], [role="menu"], [role="menuitem"], .player-edge-scrubber, .playback-error, .player-track-info, .volume-control',
+      )
+    ) {
+      return;
+    }
+    onTogglePlayer();
+  }
 
   return (
-    <footer className="player-bar" aria-label="Media dock">
+    <footer
+      className="player-bar"
+      aria-label="Media dock"
+      onClick={handleBarClick}
+    >
       <PlayerScrubber
         fallbackDuration={current?.duration || 0}
         disabled={!hasSource}
@@ -141,10 +183,11 @@ export function PlayerDock({
       <div className={`player-left ${buffering || resolving ? "is-buffering" : ""}`}>
         <IconButton
           label="Lagu sebelumnya"
+          size="lg"
           disabled={!current || resolving}
           onClick={onPrevious}
         >
-          <SkipBack size={19} fill="currentColor" />
+          <SkipBack size={22} fill="currentColor" />
         </IconButton>
 
         <button
@@ -155,20 +198,21 @@ export function PlayerDock({
           onClick={onTogglePlay}
         >
           {resolving || buffering ? (
-            <Spinner size={18} />
+            <Spinner size={20} />
           ) : playbackRequested || playing ? (
-            <Pause size={24} fill="currentColor" />
+            <Pause size={28} fill="currentColor" />
           ) : (
-            <Play size={24} fill="currentColor" />
+            <Play size={28} fill="currentColor" />
           )}
         </button>
 
         <IconButton
           label="Lagu berikutnya"
+          size="lg"
           disabled={!current || resolving}
           onClick={onNext}
         >
-          <SkipForward size={19} fill="currentColor" />
+          <SkipForward size={22} fill="currentColor" />
         </IconButton>
 
         <PlayerTimecode fallbackDuration={current?.duration || 0} />
@@ -181,36 +225,49 @@ export function PlayerDock({
       </div>
 
       <div className="player-track">
-        <button
-          type="button"
-          className="player-track-trigger"
-          title={
-            playerOpen
-              ? en
-                ? "Close full player"
-                : "Tutup pemutar penuh"
-              : en
-                ? "Open full player"
-                : "Buka pemutar penuh"
-          }
-          onClick={onTogglePlayer}
-        >
-          <Cover item={current} srcOverride={artworkUrl} size={40} />
+        <div className="player-track-info">
+          <Cover item={current} srcOverride={artworkUrl} size={48} />
           <div className="player-track-copy">
-            <strong>
+            <strong className="player-track-title">
               {current?.title || (en ? "Pick your first song" : "Pilih lagu pertamamu")}
             </strong>
-            <small>{trackSubtitle}</small>
+            <div className="player-track-meta">
+              {!current ? (
+                <span className="player-meta-text">ytmd</span>
+              ) : (
+                metaParts.map((part, idx) => (
+                  <span key={part.key} className="player-meta-item">
+                    {idx > 0 && (
+                      <span className="player-meta-sep" aria-hidden="true">
+                        {" · "}
+                      </span>
+                    )}
+                    {part.onClick ? (
+                      <button
+                        type="button"
+                        className="player-meta-link"
+                        onClick={part.onClick}
+                      >
+                        {part.label}
+                      </button>
+                    ) : (
+                      <span className="player-meta-text">{part.label}</span>
+                    )}
+                  </span>
+                ))
+              )}
+            </div>
           </div>
-        </button>
+        </div>
 
         <IconButton
           label={currentLiked ? "Hapus like" : "Sukai lagu"}
+          size="lg"
           disabled={!current || !canLike}
           active={currentLiked}
           onClick={onLike}
         >
-          <Heart size={17} fill={currentLiked ? "currentColor" : "none"} />
+          <Heart size={20} fill={currentLiked ? "currentColor" : "none"} />
         </IconButton>
 
         <Menu
@@ -219,43 +276,51 @@ export function PlayerDock({
             <button
               type="button"
               ref={props.ref}
-              className="ui-icon-btn ui-icon-btn--subtle ui-icon-btn--md"
+              className="ui-icon-btn ui-icon-btn--subtle ui-icon-btn--lg"
               aria-label={en ? "More player actions" : "Opsi pemutar lainnya"}
               aria-haspopup={props["aria-haspopup"]}
               aria-expanded={props["aria-expanded"]}
               onClick={props.onClick}
             >
-              <MoreVertical size={17} />
+              <MoreVertical size={20} />
             </button>
           )}
         >
           <MenuItem
-            leftSection={<Square size={14} />}
+            leftSection={<ListMusic size={15} />}
             disabled={!current}
-            onClick={onStop}
+            onClick={() => current && onPlayNext(current)}
           >
-            Stop
+            {t(language, "playNext")}
           </MenuItem>
           <MenuItem
-            leftSection={<Activity size={14} />}
+            leftSection={<ListEnd size={15} />}
             disabled={!current}
-            onClick={onOpenTelemetry}
+            onClick={() => current && onAddToQueue(current)}
           >
-            {t(language, "audioInfo")}
+            {t(language, "addToQueue")}
           </MenuItem>
           <MenuItem
-            leftSection={<ListPlus size={14} />}
+            leftSection={<ListPlus size={15} />}
             disabled={!current || !canLike}
             onClick={onAddToPlaylist}
           >
-            {en ? "Add to playlist" : "Tambahkan ke playlist"}
+            {t(language, "saveToPlaylist")}
           </MenuItem>
           <MenuDivider />
           <MenuItem
-            leftSection={<Maximize size={14} />}
-            onClick={onFullscreen}
+            leftSection={<Disc3 size={15} />}
+            disabled={!current?.albumBrowseId}
+            onClick={() => current?.albumBrowseId && onGoToAlbum(current)}
           >
-            {t(language, "fullscreen")}
+            {t(language, "goToAlbum")}
+          </MenuItem>
+          <MenuItem
+            leftSection={<UserRound size={15} />}
+            disabled={!current?.artistBrowseId}
+            onClick={() => current?.artistBrowseId && onGoToArtist(current)}
+          >
+            {t(language, "goToArtist")}
           </MenuItem>
         </Menu>
       </div>
@@ -276,22 +341,24 @@ export function PlayerDock({
           </div>
           <IconButton
             label={volume === 0 ? "Aktifkan suara" : "Bisukan"}
+            size="lg"
             onClick={onToggleMute}
           >
-            {volume ? <Volume2 size={18} /> : <VolumeX size={18} />}
+            {volume ? <Volume2 size={20} /> : <VolumeX size={20} />}
           </IconButton>
         </div>
 
         <IconButton
           label={`Repeat: ${repeat}`}
+          size="lg"
           active={repeat !== "off"}
           onClick={onCycleRepeat}
         >
-          {repeat === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+          {repeat === "one" ? <Repeat1 size={20} /> : <Repeat size={20} />}
         </IconButton>
 
-        <IconButton label="Acak" active={shuffle} onClick={onToggleShuffle}>
-          <Shuffle size={18} />
+        <IconButton label="Acak" size="lg" active={shuffle} onClick={onToggleShuffle}>
+          <Shuffle size={20} />
         </IconButton>
 
         <button
@@ -309,7 +376,7 @@ export function PlayerDock({
           aria-expanded={playerOpen}
           onClick={onTogglePlayer}
         >
-          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 14 14" aria-hidden="true">
             {playerOpen ? (
               <polygon points="2.5,4.5 11.5,4.5 7,10" fill="currentColor" />
             ) : (

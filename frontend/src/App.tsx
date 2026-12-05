@@ -97,7 +97,6 @@ export default function App() {
   const [pageError, setPageError] = useState("");
   const [search, setSearch] = useState("");
   const [suggestions, setSuggestions] = useState<string[]>([]);
-  const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [replayEvents, setReplayEvents] = useState<ListeningEvent[]>([]);
   const [replayPeriod, setReplayPeriod] = useState<Period>("month");
   const [sortBy, setSortBy] = useState("title");
@@ -110,11 +109,12 @@ export default function App() {
   const [replayOpen, setReplayOpen] = useState(false);
   const [fullPlayerTab, setFullPlayerTab] = useState<FullPlayerTab>("next");
   const [playlistAction, setPlaylistAction] = useState<PlaylistAction | null>(null);
-  const [, setFullscreen] = useState(false);
   const [focusedFull, setFocusedFull] = useState(false);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [artworkResult, setArtworkResult] = useState<ArtworkResult | null>(null);
   const [autoMetered, setAutoMetered] = useState(false);
+  const [trackMeta, setTrackMeta] = useState<Record<string, Partial<Item>>>({});
+  const trackMetaFetched = useRef(new Set<string>());
 
   const [accountSwitching, setAccountSwitching] = useState(false);
   const [accountGeneration, setAccountGeneration] = useState(0);
@@ -229,6 +229,18 @@ export default function App() {
   const loginOpen = useRef(login);
   loginOpen.current = login;
   const current = state.queue[state.index];
+  const currentMeta = current ? trackMeta[current.id] : undefined;
+  const currentDisplay: Item | undefined = current
+    ? {
+        ...current,
+        artist: current.artist || currentMeta?.artist || "",
+        artistBrowseId: current.artistBrowseId || currentMeta?.artistBrowseId,
+        album: current.album || currentMeta?.album,
+        albumBrowseId: current.albumBrowseId || currentMeta?.albumBrowseId,
+        year: current.year || currentMeta?.year,
+        releaseDate: current.releaseDate || currentMeta?.releaseDate,
+      }
+    : undefined;
   const following = state.queue[nextQueueIndex(state, true)];
   const audioPrepared = useRef(new Set<string>());
   const [audioPreparationRevision, setAudioPreparationRevision] = useState(0);
@@ -581,9 +593,53 @@ export default function App() {
     setForward([]);
     setView(next);
   }
-  function openFullPlayer(tab?: FullPlayerTab) {
-    if (tab) setFullPlayerTab(tab);
-    setFocusedFull(true);
+  function goToArtist(item: Item) {
+    if (!item.artistBrowseId) return;
+    navigate({
+      type: "browse",
+      title: item.artist || "Artis",
+      kind: "artist",
+      id: item.artistBrowseId,
+    });
+  }
+  function goToAlbum(item: Item) {
+    if (!item.albumBrowseId) return;
+    navigate({
+      type: "browse",
+      title: item.album || "Album",
+      kind: "album",
+      id: item.albumBrowseId,
+    });
+  }
+  function recordTrackMeta(items: Item[]) {
+    const patches: Record<string, Partial<Item>> = {};
+    for (const candidate of items) {
+      if (candidate.kind !== "song" || !candidate.id) continue;
+      if (
+        candidate.album ||
+        candidate.albumBrowseId ||
+        candidate.artistBrowseId ||
+        candidate.year ||
+        candidate.releaseDate
+      ) {
+        patches[candidate.id] = {
+          ...(candidate.artist ? { artist: candidate.artist } : {}),
+          ...(candidate.artistBrowseId
+            ? { artistBrowseId: candidate.artistBrowseId }
+            : {}),
+          ...(candidate.album ? { album: candidate.album } : {}),
+          ...(candidate.albumBrowseId
+            ? { albumBrowseId: candidate.albumBrowseId }
+            : {}),
+          ...(candidate.year ? { year: candidate.year } : {}),
+          ...(candidate.releaseDate
+            ? { releaseDate: candidate.releaseDate }
+            : {}),
+        };
+      }
+    }
+    if (!Object.keys(patches).length) return;
+    setTrackMeta((previous) => ({ ...previous, ...patches }));
   }
   function persist() {
     if (!ready) return;
@@ -625,12 +681,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setArtworkResult(null);
     if (!current) {
-      setArtworkResult(null);
       return;
     }
     if (meteredBlocked) {
-      setArtworkResult(null);
       return;
     }
     const c = new AbortController();
@@ -670,13 +725,35 @@ export default function App() {
     meteredBlocked,
   ]);
 
+  // Enrich active playing track with album, albumBrowseId, artistBrowseId, and year if missing
   useEffect(() => {
-    const c = new AbortController();
-    api<string[]>("search-history", undefined, undefined, c.signal)
-      .then((v) => setSearchHistory(Array.isArray(v) ? v : []))
-      .catch(() => {});
-    return () => c.abort();
-  }, []);
+    if (!ready || !current || current.kind !== "song") return;
+    const merged = {
+      album: current.album || trackMeta[current.id]?.album,
+      albumBrowseId: current.albumBrowseId || trackMeta[current.id]?.albumBrowseId,
+      artistBrowseId: current.artistBrowseId || trackMeta[current.id]?.artistBrowseId,
+    };
+    if (merged.album && merged.albumBrowseId && merged.artistBrowseId) return;
+    if (trackMetaFetched.current.has(current.id)) return;
+    trackMetaFetched.current.add(current.id);
+    const controller = new AbortController();
+    const id = current.id;
+    api<Page>(
+      `radio?id=${encodeURIComponent(id)}`,
+      undefined,
+      undefined,
+      controller.signal,
+    )
+      .then((radio) => {
+        if (controller.signal.aborted) return;
+        const matched = radio.items.find((entry) => entry.id === id);
+        if (matched) recordTrackMeta([matched]);
+      })
+      .catch(() => {
+        trackMetaFetched.current.delete(id);
+      });
+    return () => controller.abort();
+  }, [ready, current?.id]);
 
   useEffect(() => {
     const q = search.trim();
@@ -795,18 +872,6 @@ export default function App() {
       cancelled = true;
     };
   }, [current?.thumbnail, artworkResult?.albumArtworkUrl, features.coverTint]);
-
-  function toggleFullscreen() {
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-      setFullscreen(false);
-      return;
-    }
-    void document.documentElement
-      .requestFullscreen()
-      .then(() => setFullscreen(true))
-      .catch(() => setFullscreen(false));
-  }
 
   useEffect(() => {
     if (!ready) return;
@@ -960,6 +1025,47 @@ export default function App() {
     }
   }, [state.volume]);
 
+  function isListenAgainContext(item: Item, context: Item[]): boolean {
+    if (!context.length) return false;
+    const isListenAgainTitle = (title?: string) =>
+      /listen\s*again|dengarkan\s*lagi/i.test(title || "");
+
+    // 1. Library "Listen again" pins (AccountPins)
+    if (
+      view.type === "library" &&
+      (item.pinnedToListenAgain ||
+        context.some((entry) => entry.pinnedToListenAgain) ||
+        libraryTab !== "songs" ||
+        !page?.items.some((entry) => entry.id === item.id))
+    ) {
+      return true;
+    }
+
+    // 2. Listen Again "See all" browse page
+    if (
+      view.type === "browse" &&
+      (view.id === "FEmusic_listen_again" ||
+        isListenAgainTitle(view.title) ||
+        isListenAgainTitle(page?.title))
+    ) {
+      return true;
+    }
+
+    // 3. Home "Listen again" shelf (including 1-item shelves)
+    if (view.type === "home" && page?.shelves.length) {
+      const listenAgainShelf = page.shelves.find(
+        (shelf) =>
+          isListenAgainTitle(shelf.title) &&
+          shelf.items.some((entry) => entry.id === item.id),
+      );
+      if (!listenAgainShelf) return false;
+      const shelfIDs = new Set(listenAgainShelf.items.map((entry) => entry.id));
+      return context.every((entry) => shelfIDs.has(entry.id));
+    }
+
+    return false;
+  }
+
   function begin(item: Item, context: Item[], mix = false) {
     cancelFade();
     if (item.kind !== "song") {
@@ -972,7 +1078,8 @@ export default function App() {
       });
       return;
     }
-    radioGeneration.current++;
+    const token = ++radioGeneration.current;
+    const startTrackRadio = !mix && isListenAgainContext(item, context);
     setFocusedFull(true);
     if (radioRetryTimer.current) clearTimeout(radioRetryTimer.current);
     retry.current = 0;
@@ -980,6 +1087,9 @@ export default function App() {
     requestPlayback(true);
     syncClockPosition(0);
     setState((previous) => {
+      if (startTrackRadio) {
+        return replaceQueue(previous, [item], item);
+      }
       if (!mix) return replaceQueue(previous, context, item);
       const mixed = shuffleUpcoming(
         {
@@ -1000,6 +1110,35 @@ export default function App() {
       );
     });
     setNonce((n) => n + 1);
+    if (startTrackRadio) {
+      trackMetaFetched.current.add(item.id);
+      void api<Page>(`radio?id=${encodeURIComponent(item.id)}`)
+        .then((radio) => {
+          if (token !== radioGeneration.current) return;
+          recordTrackMeta(radio.items);
+          setServiceWarning("");
+          setState((previous) => {
+            if (
+              token !== radioGeneration.current ||
+              previous.queue[previous.index]?.id !== item.id
+            ) {
+              return previous;
+            }
+            const additions = selectRecommendations(
+              radio.items,
+              previous.queue,
+              new Set<string>(),
+            );
+            if (!additions.length) return previous;
+            additions.forEach((entry) => sessionSeen.current.add(entry.id));
+            return {
+              ...previous,
+              queue: [...previous.queue, ...additions],
+            };
+          });
+        })
+        .catch(() => {});
+    }
   }
 
   function pickQueue(index: number, openView = false) {
@@ -1170,39 +1309,6 @@ export default function App() {
         .then(updateNativeStatus)
         .catch(fail);
     }
-    persist();
-  }
-
-  function stopPlayback() {
-    cancelFade();
-    const id = playID.current;
-    if (id && id !== "starting") {
-      endReport.current = api("playback/tick", {
-        id,
-        position: playbackPosition(),
-        playing: false,
-      })
-        .then(() => {})
-        .catch(() => {});
-    }
-    generation.current++;
-    requestPlayback(false);
-    if (nativeModeRef.current) {
-      void stopNativeSession().then(updateNativeStatus).catch(fail);
-    }
-    playID.current = "";
-    for (const media of slots.current) {
-      if (media) {
-        media.pause();
-        if (media === audio.current && media.readyState >= 1) {
-          media.currentTime = 0;
-        }
-      }
-    }
-    setPlaying(false);
-    setBuffering(false);
-    setResolving(false);
-    syncClockPosition(0);
     persist();
   }
 
@@ -1966,18 +2072,20 @@ export default function App() {
 
   useEffect(() => {
     if (!("mediaSession" in navigator)) return;
-    if (current) {
+    if (currentDisplay) {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: current.title,
-        artist: current.artist,
-        album: current.album ?? "",
-        artwork: current.thumbnail ? [{ src: current.thumbnail }] : [],
+        title: currentDisplay.title,
+        artist: currentDisplay.artist,
+        album: currentDisplay.album ?? "",
+        artwork: currentDisplay.thumbnail
+          ? [{ src: currentDisplay.thumbnail }]
+          : [],
       });
     } else {
       navigator.mediaSession.metadata = null;
     }
     navigator.mediaSession.playbackState = playing ? "playing" : "paused";
-  }, [current, playing]);
+  }, [currentDisplay?.id, currentDisplay?.title, currentDisplay?.artist, currentDisplay?.album, currentDisplay?.thumbnail, playing]);
 
   useEffect(() => {
     if (!ready) return;
@@ -2043,11 +2151,12 @@ export default function App() {
     };
   }, []);
 
-  // Global keyboard shortcuts: Space, J/L (±10s), M (mute)
+  // Global keyboard shortcuts: Space, J/L (±10s), M (mute), Q (toggle queue)
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
+        target?.isContentEditable ||
         target?.closest(
           'input,textarea,select,[contenteditable="true"],[role="dialog"]',
         )
@@ -2057,18 +2166,26 @@ export default function App() {
       if (e.code === "Space" && !target?.closest('button,[role="button"]')) {
         e.preventDefault();
         toggle();
-      } else if (e.code === "KeyJ" && !e.ctrlKey && !e.metaKey && sourceID.current) {
+      } else if (e.code === "KeyJ" && !e.ctrlKey && !e.metaKey && !e.altKey && sourceID.current) {
         commitSeek(Math.max(0, playbackPosition() - 10));
-      } else if (e.code === "KeyL" && !e.ctrlKey && !e.metaKey && sourceID.current) {
+      } else if (e.code === "KeyL" && !e.ctrlKey && !e.metaKey && !e.altKey && sourceID.current) {
         const dur = playbackDuration();
         commitSeek(Math.min(dur || playbackPosition() + 10, playbackPosition() + 10));
-      } else if (e.code === "KeyM" && !e.ctrlKey && !e.metaKey) {
+      } else if (e.code === "KeyM" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         setState((s) => ({ ...s, volume: s.volume ? 0 : 0.7 }));
+      } else if (e.code === "KeyQ" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (focusedFull && fullPlayerTab === "next") {
+          setFocusedFull(false);
+        } else {
+          setFullPlayerTab("next");
+          setFocusedFull(true);
+        }
       }
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [playing, current]);
+  }, [playing, current, focusedFull, fullPlayerTab]);
 
   function add(item: Item, nextItem: boolean) {
     setState((s) => addQueue(s, item, nextItem));
@@ -2197,6 +2314,8 @@ export default function App() {
         }
         onMoveQueue={(from, to) => setState((s) => moveQueue(s, from, to))}
         onRemoveQueue={remove}
+        onGoToArtist={goToArtist}
+        onGoToAlbum={goToAlbum}
       />
     );
   }
@@ -2333,7 +2452,7 @@ export default function App() {
         canForward={forward.length > 0}
         search={search}
         suggestions={suggestions}
-        searchHistory={searchHistory}
+        searchHistory={[]}
         status={status}
         language={features.language}
         searchInputRef={searchInputRef}
@@ -2370,9 +2489,6 @@ export default function App() {
               query,
               kind: "",
             });
-            setSearchHistory((v) =>
-              [query, ...v.filter((x) => x !== query)].slice(0, 50),
-            );
           }
         }}
         onClearSearch={() => setSearch("")}
@@ -2427,7 +2543,7 @@ export default function App() {
 
         {focusedFull ? (
           <FullPlayerView
-            item={current}
+            item={currentDisplay}
             artwork={artworkResult}
             meteredBlocked={meteredBlocked}
             queue={state.queue}
@@ -2547,7 +2663,7 @@ export default function App() {
       </main>
 
       <PlayerDock
-        current={current}
+        current={currentDisplay}
         artworkUrl={artworkResult?.albumArtworkUrl}
         artworkYear={artworkResult?.year}
         currentLiked={currentLiked}
@@ -2592,12 +2708,13 @@ export default function App() {
         }
         onCommitSeek={commitSeek}
         onToggleExclusive={(enabled) => void setExclusiveOutput(enabled)}
-        onStop={stopPlayback}
-        onFullscreen={toggleFullscreen}
-        onOpenTelemetry={() => openFullPlayer("telemetry")}
         onAddToPlaylist={() => {
           if (current) void choosePlaylist(current);
         }}
+        onPlayNext={(item) => add(item, true)}
+        onAddToQueue={(item) => add(item, false)}
+        onGoToArtist={goToArtist}
+        onGoToAlbum={goToAlbum}
         onVolumeChange={(v) => setState((s) => ({ ...s, volume: v }))}
         onToggleMute={() =>
           setState((s) => ({ ...s, volume: s.volume ? 0 : 0.7 }))
@@ -2646,7 +2763,7 @@ export default function App() {
             current={current}
             nativeMode={nativeMode}
             busy={busy}
-            searchHistory={searchHistory}
+            searchHistory={[]}
             replayEvents={replayEvents}
             replayPeriod={replayPeriod}
             onReplayPeriod={setReplayPeriod}
@@ -2682,22 +2799,8 @@ export default function App() {
             }
             onPerform={perform}
             onRefreshStatus={refreshStatus}
-            onSelectSearchHistory={(q) => {
-              setSearch(q);
-              setSettings(false);
-              navigate({
-                type: "search",
-                title: "Hasil pencarian",
-                query: q,
-                kind: "",
-              });
-            }}
-            onClearSearchHistory={() =>
-              void perform("clear-history", async () => {
-                await api("search-history", undefined, "DELETE");
-                setSearchHistory([]);
-              })
-            }
+            onSelectSearchHistory={() => {}}
+            onClearSearchHistory={() => {}}
             onFail={fail}
           />
         </Suspense>

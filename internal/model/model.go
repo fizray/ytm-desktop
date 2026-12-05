@@ -23,7 +23,9 @@ type Item struct {
 	ID                  string `json:"id"`
 	Title               string `json:"title"`
 	Artist              string `json:"artist"`
+	ArtistBrowseID      string `json:"artistBrowseId,omitempty"`
 	Album               string `json:"album,omitempty"`
+	AlbumBrowseID       string `json:"albumBrowseId,omitempty"`
 	ReleaseDate         string `json:"releaseDate,omitempty"`
 	Year                int    `json:"year,omitempty"`
 	ViewCount           *int64 `json:"viewCount,omitempty"`

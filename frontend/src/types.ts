@@ -2,7 +2,9 @@ export type Item = {
   id: string;
   title: string;
   artist: string;
+  artistBrowseId?: string;
   album?: string;
+  albumBrowseId?: string;
   thumbnail?: string;
   duration: number;
   kind: "song" | "album" | "artist" | "playlist";
@@ -16,6 +18,7 @@ export type Item = {
   queueSource?: "manual";
   musicVideoType?: string;
   audioCounterpartId?: string;
+  pinnedToListenAgain?: boolean;
   releaseDate?: string;
   year?: number;
   viewCount?: number;
@@ -168,6 +171,9 @@ export type Features = {
   lyricsProviders: string[];
   lyricsDisabled: Record<string, boolean>;
   lyricsPreferWords: boolean;
+  lyricsBlurInactive?: boolean;
+  lyricsRomanizeEnabled?: boolean;
+  lyricsTranslationEnabled?: boolean;
   lyricsOffsetSeconds: number;
   lyricsTranslationUrl: string;
   lyricsTranslationTarget: string;
@@ -218,6 +224,9 @@ export const defaultFeatures: Features = {
   lyricsProviders: ["lrclib", "youtube-music"],
   lyricsDisabled: {},
   lyricsPreferWords: true,
+  lyricsBlurInactive: true,
+  lyricsRomanizeEnabled: false,
+  lyricsTranslationEnabled: false,
   lyricsOffsetSeconds: 0,
   lyricsTranslationUrl: "",
   lyricsTranslationTarget: "id",
