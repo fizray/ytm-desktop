@@ -128,16 +128,17 @@ export type ThemeMode = "system" | "dark" | "oled" | "light";
 export type MeteredMode = "auto" | "metered" | "unmetered";
 
 export type ArtworkResult = {
+  provider?: string;
   albumArtworkUrl?: string;
   artistArtworkUrl?: string;
   artistLogoUrl?: string;
   motionUrl?: string;
+  motionFallbackUrl?: string;
   motionStatus?: string;
   releaseDate?: string;
   year?: number;
   genres?: string[];
   colors?: unknown;
-  signatureUrl?: string;
   artistUrl?: string;
 };
 
@@ -178,7 +179,6 @@ export type Features = {
   artworkMetered: boolean;
   artworkMeteredMode?: MeteredMode;
   appleMusicStorefront: string;
-  signatureBaseUrl: string;
   genreEnabled: boolean;
 };
 
@@ -223,13 +223,12 @@ export const defaultFeatures: Features = {
   lyricsTranslationTarget: "id",
   lyricsRomanizationUrl: "",
   lyricsRomanizationLanguage: "",
-  artworkProviders: ["tidal", "apple", "community", "spotify"],
+  artworkProviders: ["apple", "tidal", "spotify"],
   artworkDisabled: { spotify: true },
   artworkDisableOnMetered: false,
   artworkMetered: false,
   artworkMeteredMode: "auto",
   appleMusicStorefront: "us",
-  signatureBaseUrl: "",
   genreEnabled: false,
 };
 

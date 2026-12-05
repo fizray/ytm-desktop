@@ -3,7 +3,12 @@ package artwork
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +16,8 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,22 +26,42 @@ import (
 )
 
 const (
-	spotifySecretName       = "spotify-canvas"
-	spotifyTokenURL         = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
-	spotifyClientTokenURL   = "https://clienttoken.spotify.com/v1/clienttoken"
-	spotifySearchURL        = "https://api.spotify.com/v1/search"
-	spotifyPathfinderURL    = "https://api-partner.spotify.com/pathfinder/v2/query"
-	spotifyCanvazURL        = "https://spclient.wg.spotify.com/canvaz-cache/v0/canvases"
-	spotifyKnownCanvasHash  = "575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f"
-	spotifyAppUserAgent     = "Spotify/9.0.34.593 iOS/18.4 (iPhone15,3)"
-	spotifyBodyLimit        = 4 << 20
-	spotifyDefaultTokenTTL  = time.Hour
-	spotifyTokenRefreshSkew = 30 * time.Second
+	spotifySecretName            = "spotify-canvas"
+	spotifyWebPlayerURL          = "https://open.spotify.com/"
+	spotifyWebPlayerCDN          = "https://open.spotifycdn.com/cdn/build/web-player/"
+	spotifyTokenURL              = "https://open.spotify.com/api/token"
+	spotifyClientTokenURL        = "https://clienttoken.spotify.com/v1/clienttoken"
+	spotifySearchURL             = "https://api.spotify.com/v1/search"
+	spotifyPathfinderURL         = "https://api-partner.spotify.com/pathfinder/v2/query"
+	spotifyCanvazURL             = "https://spclient.wg.spotify.com/canvaz-cache/v0/canvases"
+	spotifyKnownCanvasHash       = "575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f"
+	spotifyKnownSearchTracksHash = "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"
+	spotifyDefaultClientVersion  = "1.2.77.0"
+	spotifyAppUserAgent          = "Spotify/9.0.34.593 iOS/18.4 (iPhone15,3)"
+	spotifyBodyLimit             = 4 << 20
+	spotifyBundleBodyLimit       = 16 << 20
+	spotifyDefaultTokenTTL       = time.Hour
+	spotifyTokenRefreshSkew      = 30 * time.Second
+	spotifyWebPlayerFoundTTL     = 12 * time.Hour
+	spotifyWebPlayerMissedTTL    = 30 * time.Minute
 )
 
 var (
-	spotifyVideoURLRe  = regexp.MustCompile(`(?i)\.mp4(?:[?#]|$)`)
-	spotifyCnvsFallbackRe = regexp.MustCompile(`https://[^"'\s\x00-\x1F]+\.cnvs\.mp4`)
+	spotifyKnownTOTPSecret = spotifyTOTPSecret{
+		Version: 12,
+		Codes:   []int{107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113, 41, 47},
+	}
+
+	spotifyVideoURLRe        = regexp.MustCompile(`(?i)\.mp4(?:[?#]|$)`)
+	spotifyCnvsFallbackRe    = regexp.MustCompile(`https://[^"'\s\x00-\x1F]+\.cnvs\.mp4`)
+	spotifyAppConfigRe       = regexp.MustCompile(`<script id="appServerConfig" type="text/plain">([^<]+)</script>`)
+	spotifyWebBundleRe       = regexp.MustCompile(`https://open\.spotifycdn\.com/cdn/build/web-player/web-player\.[0-9a-f]+\.js`)
+	spotifySearchChunkIDRe   = regexp.MustCompile(`(\d+):"xpui-routes-search"`)
+	spotifySpTCookieRe       = regexp.MustCompile(`sp_t=([^;]+)`)
+	spotifySecretSingleRe    = regexp.MustCompile(`\{secret:'((?:\\.|[^'\\])*)'\s*,\s*version:(\d+)\}`)
+	spotifySecretDoubleRe    = regexp.MustCompile(`\{secret:"((?:\\.|[^"\\])*)"\s*,\s*version:(\d+)\}`)
+	spotifyOperationDeclRe   = regexp.MustCompile(`["'](\w+)["']\s*,\s*["']query["']\s*,\s*["']([0-9a-f]{64})["']`)
+	spotifyJSUnicodeBraceRe  = regexp.MustCompile(`\\u\{([0-9a-fA-F]+)\}`)
 )
 
 type secretVault interface {
@@ -51,18 +78,40 @@ type SpotifySession struct {
 }
 
 // SpotifyStatus reports non-secret connection state to the frontend.
+// When the stored cookie has expired or been rejected, Connected is false and
+// Expired is true so the UI never displays a contradictory green "Connected"
+// badge alongside an expired-session error.
 type SpotifyStatus struct {
 	Connected bool   `json:"connected"`
+	Expired   bool   `json:"expired,omitempty"`
 	LastError string `json:"lastError"`
 }
 
+type spotifyTOTPSecret struct {
+	Version int
+	Codes   []int
+}
+
+type spotifyWebPlayerState struct {
+	ClientVersion    string
+	DeviceID         string
+	Secret           spotifyTOTPSecret
+	CanvasHash       string
+	SearchTracksHash string
+	Complete         bool
+	FetchedAt        time.Time
+}
+
 // SpotifyCanvas is an optional motion artwork provider backed by the listener's
-// own Spotify session cookie (`sp_dc`) or bearer token. It is a no-op returning
-// ErrNotConfigured until connected.
+// own Spotify session cookie (`sp_dc`) or bearer token. It ports BitChord's
+// live web-player TOTP token minting, Client-Token negotiation, and Pathfinder
+// v2 `searchTracks` + `canvas` GraphQL queries (with `canvaz-cache` fallback).
 type SpotifyCanvas struct {
 	mu             sync.Mutex
 	store          secretVault
 	HTTP           *http.Client
+	WebPlayerURL   string
+	WebPlayerCDN   string
 	TokenURL       string
 	ClientTokenURL string
 	SearchURL      string
@@ -71,11 +120,14 @@ type SpotifyCanvas struct {
 	AllowLocalHTTP bool // loopback-only test fixture support
 
 	session            SpotifySession
+	sessionExpired     bool
 	cachedAccessToken  string
 	accessTokenExpires time.Time
 	cachedClientID     string
 	cachedClientToken  string
 	clientTokenExpires time.Time
+	webPlayer          *spotifyWebPlayerState
+	deviceID           string
 	lastError          string
 }
 
@@ -90,7 +142,9 @@ func NewSpotifyCanvas(s *store.Store) *SpotifyCanvas {
 func newSpotifyCanvasWithVault(vault secretVault) *SpotifyCanvas {
 	p := &SpotifyCanvas{
 		store:          vault,
-		HTTP:           &http.Client{Timeout: 8 * time.Second},
+		HTTP:           &http.Client{Timeout: 10 * time.Second},
+		WebPlayerURL:   spotifyWebPlayerURL,
+		WebPlayerCDN:   spotifyWebPlayerCDN,
 		TokenURL:       spotifyTokenURL,
 		ClientTokenURL: spotifyClientTokenURL,
 		SearchURL:      spotifySearchURL,
@@ -110,17 +164,26 @@ func newSpotifyCanvasWithVault(vault secretVault) *SpotifyCanvas {
 
 func (p *SpotifyCanvas) ID() string { return "spotify" }
 
-func (p *SpotifyCanvas) Connected() bool {
+func (p *SpotifyCanvas) HasCredentials() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.session.SpDC != "" || p.session.AccessToken != ""
 }
 
+func (p *SpotifyCanvas) Connected() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hasCreds := p.session.SpDC != "" || p.session.AccessToken != ""
+	return hasCreds && !p.sessionExpired
+}
+
 func (p *SpotifyCanvas) Status() SpotifyStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	hasCreds := p.session.SpDC != "" || p.session.AccessToken != ""
 	return SpotifyStatus{
-		Connected: p.session.SpDC != "" || p.session.AccessToken != "",
+		Connected: hasCreds && !p.sessionExpired,
+		Expired:   hasCreds && p.sessionExpired,
 		LastError: p.lastError,
 	}
 }
@@ -152,6 +215,7 @@ func (p *SpotifyCanvas) ConfigureSession(spDC, cookie, accessToken string) error
 		}
 	}
 	p.session = next
+	p.sessionExpired = false
 	p.cachedAccessToken = ""
 	p.accessTokenExpires = time.Time{}
 	p.cachedClientID = ""
@@ -159,6 +223,18 @@ func (p *SpotifyCanvas) ConfigureSession(spDC, cookie, accessToken string) error
 	p.clientTokenExpires = time.Time{}
 	p.lastError = ""
 	return nil
+}
+
+// VerifySession validates the configured session by exchanging sp_dc for an
+// active web-player access token. If verification fails due to an expired or
+// invalid cookie, the stored credentials are marked expired so Status()
+// accurately reports disconnected/expired rather than Connected.
+func (p *SpotifyCanvas) VerifySession(ctx context.Context) error {
+	if !p.HasCredentials() {
+		return ErrNotConfigured
+	}
+	_, err := p.accessToken(ctx)
+	return err
 }
 
 // Disconnect wipes the stored Spotify secret and clears all cached tokens.
@@ -171,6 +247,7 @@ func (p *SpotifyCanvas) Disconnect() error {
 		}
 	}
 	p.session = SpotifySession{}
+	p.sessionExpired = false
 	p.cachedAccessToken = ""
 	p.accessTokenExpires = time.Time{}
 	p.cachedClientID = ""
@@ -181,13 +258,13 @@ func (p *SpotifyCanvas) Disconnect() error {
 }
 
 func (p *SpotifyCanvas) Lookup(ctx context.Context, q Query) (Result, error) {
-	if !p.Connected() {
+	if !p.HasCredentials() {
 		return Result{}, ErrNotConfigured
 	}
 	if q.ArtistOnly {
 		return Result{}, errors.New("spotify canvas does not support artist-only lookup")
 	}
-	title := strings.TrimSpace(q.Title)
+	title := cleanTrackTitle(q.Title)
 	artist := strings.TrimSpace(q.Artist)
 	album := strings.TrimSpace(q.Album)
 	if title == "" || artist == "" {
@@ -197,6 +274,9 @@ func (p *SpotifyCanvas) Lookup(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// Best-effort client token minting (required by Pathfinder and spclient to avoid 429).
+	_ = p.ensureClientToken(ctx)
+
 	trackURI, err := p.searchTrack(ctx, title, artist, album, token)
 	if err != nil {
 		return Result{}, err
@@ -213,6 +293,7 @@ func (p *SpotifyCanvas) accessToken(ctx context.Context) (string, error) {
 	p.mu.Lock()
 	session := p.session
 	if session.AccessToken != "" {
+		p.sessionExpired = false
 		p.mu.Unlock()
 		return session.AccessToken, nil
 	}
@@ -233,65 +314,652 @@ func (p *SpotifyCanvas) accessToken(ctx context.Context) (string, error) {
 	if err := validateProviderURL(tokenURL, p.AllowLocalHTTP); err != nil {
 		return "", fmt.Errorf("spotify token URL: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL, nil)
-	if err != nil {
-		return "", err
+
+	for attempt := 0; attempt < 2; attempt++ {
+		forceRefresh := attempt > 0
+		wp := p.getWebPlayer(ctx, forceRefresh)
+		code := spotifyTOTP(wp.Secret.Codes, time.Now().UnixMilli())
+
+		u, err := url.Parse(tokenURL)
+		if err != nil {
+			return "", err
+		}
+		q := u.Query()
+		q.Set("reason", "init")
+		q.Set("productType", "web-player")
+		q.Set("totp", code)
+		q.Set("totpServer", code)
+		q.Set("totpVer", strconv.Itoa(wp.Secret.Version))
+		u.RawQuery = q.Encode()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Cookie", "sp_dc="+session.SpDC)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", canvasUserAgent)
+
+		resp, err := p.client().Do(req)
+		if err != nil {
+			p.setLastError("Spotify token request failed")
+			return "", errors.New("spotify token request failed")
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, spotifyBodyLimit+1))
+		_ = resp.Body.Close()
+
+		var payload struct {
+			AccessToken    string `json:"accessToken"`
+			ExpiresMs      int64  `json:"accessTokenExpirationTimestampMs"`
+			IsAnonymous    bool   `json:"isAnonymous"`
+			ClientID       string `json:"clientId"`
+			TOTPVerExpired string `json:"totpVerExpired"`
+		}
+		if readErr == nil && len(body) <= spotifyBodyLimit {
+			_ = json.Unmarshal(body, &payload)
+		}
+
+		// Spotify's web player reads totpVerExpired to know the secret rotated.
+		if payload.TOTPVerExpired != "" && !forceRefresh {
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			p.invalidateToken("Spotify session expired or invalid", true)
+			return "", errors.New("Spotify session expired or invalid")
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			msg := fmt.Sprintf("Spotify token exchange failed (HTTP %d)", resp.StatusCode)
+			p.setLastError(msg)
+			return "", errors.New(msg)
+		}
+		if readErr != nil || len(body) > spotifyBodyLimit {
+			p.setLastError("Spotify token response invalid")
+			return "", errors.New("spotify token response invalid")
+		}
+		if payload.IsAnonymous || strings.TrimSpace(payload.AccessToken) == "" {
+			p.invalidateToken("Spotify session expired or invalid", true)
+			return "", errors.New("Spotify session expired or invalid")
+		}
+		expires := time.Now().Add(spotifyDefaultTokenTTL)
+		if payload.ExpiresMs > 0 {
+			if candidate := time.UnixMilli(payload.ExpiresMs); candidate.After(time.Now()) {
+				expires = candidate
+			}
+		}
+		p.mu.Lock()
+		p.cachedAccessToken = payload.AccessToken
+		p.accessTokenExpires = expires
+		p.sessionExpired = false
+		p.lastError = ""
+		if strings.TrimSpace(payload.ClientID) != "" {
+			p.cachedClientID = strings.TrimSpace(payload.ClientID)
+		}
+		p.mu.Unlock()
+		return payload.AccessToken, nil
 	}
-	req.Header.Set("Cookie", "sp_dc="+session.SpDC)
+	p.setLastError("Spotify token exchange failed")
+	return "", errors.New("spotify token exchange failed")
+}
+
+// ensureClientToken mints Spotify's Client-Token header from
+// clienttoken.spotify.com/v1/clienttoken using the scraped web player version
+// and the clientId returned by /api/token (BitChord SpotifyToken.clientToken).
+func (p *SpotifyCanvas) ensureClientToken(ctx context.Context) string {
+	p.mu.Lock()
+	if p.cachedClientToken != "" && time.Now().Before(p.clientTokenExpires.Add(-spotifyTokenRefreshSkew)) {
+		tok := p.cachedClientToken
+		p.mu.Unlock()
+		return tok
+	}
+	clientID := p.cachedClientID
+	endpoint := strings.TrimSpace(p.ClientTokenURL)
+	p.mu.Unlock()
+
+	if clientID == "" {
+		return ""
+	}
+	if endpoint == "" {
+		endpoint = spotifyClientTokenURL
+	}
+	if err := validateProviderURL(endpoint, p.AllowLocalHTTP); err != nil {
+		return ""
+	}
+	// Avoid calling live clienttoken.spotify.com during local httptest runs
+	// where TokenURL was pointed at loopback but ClientTokenURL was not.
+	if p.AllowLocalHTTP && strings.Contains(endpoint, "clienttoken.spotify.com") && !strings.Contains(p.TokenURL, "open.spotify.com") {
+		return ""
+	}
+
+	wp := p.getWebPlayer(ctx, false)
+	deviceID := wp.DeviceID
+	if deviceID == "" {
+		deviceID = p.getDeviceID()
+	}
+
+	reqBody, err := json.Marshal(map[string]any{
+		"client_data": map[string]any{
+			"client_version": wp.ClientVersion,
+			"client_id":      clientID,
+			"js_sdk_data": map[string]any{
+				"device_brand": "unknown",
+				"device_model": "unknown",
+				"os":           "windows",
+				"os_version":   "unknown",
+				"device_id":    deviceID,
+				"device_type":  "computer",
+			},
+		},
+	})
+	if err != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+	if err != nil {
+		return ""
+	}
+	// Bare "application/json" deliberately: Spotify clienttoken 400s on charset suffix.
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", canvasUserAgent)
 
 	resp, err := p.client().Do(req)
 	if err != nil {
-		p.setLastError("Spotify token request failed")
-		return "", errors.New("spotify token request failed")
+		return ""
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		p.invalidateToken("Spotify session expired or invalid")
-		return "", errors.New("Spotify session expired or invalid")
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := fmt.Sprintf("Spotify token exchange failed (HTTP %d)", resp.StatusCode)
-		p.setLastError(msg)
-		return "", errors.New(msg)
+		return ""
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, spotifyBodyLimit+1))
-	if err != nil || len(body) > spotifyBodyLimit {
-		p.setLastError("Spotify token response invalid")
-		return "", errors.New("spotify token response invalid")
+	body, err := io.ReadAll(io.LimitReader(resp.Body, spotifyBodyLimit))
+	if err != nil {
+		return ""
 	}
-	var payload struct {
-		AccessToken string `json:"accessToken"`
-		ExpiresMs   int64  `json:"accessTokenExpirationTimestampMs"`
-		IsAnonymous bool   `json:"isAnonymous"`
-		ClientID    string `json:"clientId"`
+	var parsed struct {
+		ResponseType string `json:"response_type"`
+		GrantedToken struct {
+			Token               string `json:"token"`
+			ExpiresAfterSeconds int64  `json:"expires_after_seconds"`
+		} `json:"granted_token"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		p.setLastError("Spotify token response could not be decoded")
-		return "", errors.New("spotify token response could not be decoded")
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return ""
 	}
-	if payload.IsAnonymous || strings.TrimSpace(payload.AccessToken) == "" {
-		p.invalidateToken("Spotify session expired or invalid")
-		return "", errors.New("Spotify session expired or invalid")
+	if parsed.ResponseType != "RESPONSE_GRANTED_TOKEN_RESPONSE" || strings.TrimSpace(parsed.GrantedToken.Token) == "" {
+		return ""
 	}
-	expires := time.Now().Add(spotifyDefaultTokenTTL)
-	if payload.ExpiresMs > 0 {
-		if candidate := time.UnixMilli(payload.ExpiresMs); candidate.After(time.Now()) {
-			expires = candidate
-		}
+	ttl := time.Duration(parsed.GrantedToken.ExpiresAfterSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = spotifyDefaultTokenTTL
 	}
 	p.mu.Lock()
-	p.cachedAccessToken = payload.AccessToken
-	p.accessTokenExpires = expires
-	if strings.TrimSpace(payload.ClientID) != "" {
-		p.cachedClientID = strings.TrimSpace(payload.ClientID)
-	}
+	p.cachedClientToken = parsed.GrantedToken.Token
+	p.clientTokenExpires = time.Now().Add(ttl)
 	p.mu.Unlock()
-	return payload.AccessToken, nil
+	return parsed.GrantedToken.Token
+}
+
+func (p *SpotifyCanvas) getDeviceID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.deviceID != "" {
+		return p.deviceID
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	p.deviceID = hex.EncodeToString(b[:])
+	return p.deviceID
+}
+
+func (p *SpotifyCanvas) getWebPlayer(ctx context.Context, force bool) spotifyWebPlayerState {
+	now := time.Now()
+	p.mu.Lock()
+	if !force && p.webPlayer != nil {
+		ttl := spotifyWebPlayerMissedTTL
+		if p.webPlayer.Complete {
+			ttl = spotifyWebPlayerFoundTTL
+		}
+		if now.Sub(p.webPlayer.FetchedAt) < ttl {
+			cp := *p.webPlayer
+			p.mu.Unlock()
+			return cp
+		}
+	}
+	webURL := strings.TrimSpace(p.WebPlayerURL)
+	tokenURL := strings.TrimSpace(p.TokenURL)
+	allowLocal := p.AllowLocalHTTP
+	p.mu.Unlock()
+
+	fallback := spotifyWebPlayerState{
+		ClientVersion:    spotifyDefaultClientVersion,
+		DeviceID:         p.getDeviceID(),
+		Secret:           spotifyKnownTOTPSecret,
+		CanvasHash:       spotifyKnownCanvasHash,
+		SearchTracksHash: spotifyKnownSearchTracksHash,
+		FetchedAt:        now,
+	}
+
+	// Skip live open.spotify.com scraping in loopback unit tests unless
+	// WebPlayerURL was explicitly pointed at the test server.
+	if allowLocal && (webURL == "" || webURL == spotifyWebPlayerURL) && tokenURL != "" && tokenURL != spotifyTokenURL {
+		p.mu.Lock()
+		p.webPlayer = &fallback
+		p.mu.Unlock()
+		return fallback
+	}
+	if webURL == "" {
+		webURL = spotifyWebPlayerURL
+	}
+
+	state := p.readWebPlayer(ctx, webURL, fallback)
+	p.mu.Lock()
+	p.webPlayer = &state
+	p.mu.Unlock()
+	return state
+}
+
+func (p *SpotifyCanvas) readWebPlayer(ctx context.Context, webURL string, fallback spotifyWebPlayerState) spotifyWebPlayerState {
+	out := fallback
+	out.FetchedAt = time.Now()
+	if validateProviderURL(webURL, p.AllowLocalHTTP) != nil {
+		return out
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webURL, nil)
+	if err != nil {
+		return out
+	}
+	req.Header.Set("User-Agent", canvasUserAgent)
+	resp, err := p.client().Do(req)
+	if err != nil {
+		return out
+	}
+	htmlBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, spotifyBodyLimit))
+	setCookies := resp.Header.Values("Set-Cookie")
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || readErr != nil {
+		return out
+	}
+	html := string(htmlBytes)
+
+	for _, sc := range setCookies {
+		if m := spotifySpTCookieRe.FindStringSubmatch(sc); len(m) > 1 && m[1] != "" {
+			out.DeviceID = m[1]
+			break
+		}
+	}
+
+	foundVersion := false
+	if m := spotifyAppConfigRe.FindStringSubmatch(html); len(m) > 1 {
+		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(m[1])); err == nil {
+			var cfg struct {
+				ClientVersion string `json:"clientVersion"`
+			}
+			if json.Unmarshal(decoded, &cfg) == nil && strings.TrimSpace(cfg.ClientVersion) != "" {
+				out.ClientVersion = strings.TrimSpace(cfg.ClientVersion)
+				foundVersion = true
+			}
+		}
+	}
+
+	bundleURL := spotifyWebBundleRe.FindString(html)
+	if bundleURL == "" && p.AllowLocalHTTP {
+		// Allow test fixtures to link a local /web-player.abc123.js bundle.
+		localRe := regexp.MustCompile(`https?://[^"'\s]+web-player\.[0-9a-f]+\.js`)
+		bundleURL = localRe.FindString(html)
+	}
+	if bundleURL == "" {
+		return out
+	}
+
+	bundle, err := p.fetchScript(ctx, bundleURL)
+	if err != nil {
+		return out
+	}
+
+	foundSecret := false
+	if secrets := extractSpotifyTOTPSecrets(bundle); len(secrets) > 0 {
+		out.Secret = secrets[0]
+		foundSecret = true
+	}
+
+	foundCanvas := false
+	if h := extractSpotifyQueryHash(bundle, "canvas"); h != "" {
+		out.CanvasHash = h
+		foundCanvas = true
+	}
+
+	foundSearch := false
+	if h := extractSpotifyQueryHash(bundle, "searchTracks"); h != "" {
+		out.SearchTracksHash = h
+		foundSearch = true
+	} else if chunk := p.fetchSearchChunk(ctx, bundle); chunk != "" {
+		if h := extractSpotifyQueryHash(chunk, "searchTracks"); h != "" {
+			out.SearchTracksHash = h
+			foundSearch = true
+		}
+	}
+
+	out.Complete = foundVersion && foundSecret && foundCanvas && foundSearch
+	return out
+}
+
+func (p *SpotifyCanvas) fetchSearchChunk(ctx context.Context, bundle string) string {
+	m := spotifySearchChunkIDRe.FindStringSubmatch(bundle)
+	if len(m) < 2 {
+		return ""
+	}
+	id := m[1]
+	cdn := strings.TrimSpace(p.WebPlayerCDN)
+	if cdn == "" {
+		cdn = spotifyWebPlayerCDN
+	}
+	hashRe, err := regexp.Compile(`\b` + regexp.QuoteMeta(id) + `:"([0-9a-f]{8})"`)
+	if err != nil {
+		return ""
+	}
+	for _, match := range hashRe.FindAllStringSubmatch(bundle, 4) {
+		if len(match) < 2 {
+			continue
+		}
+		chunkURL := strings.TrimRight(cdn, "/") + "/xpui-routes-search." + match[1] + ".js"
+		if body, err := p.fetchScript(ctx, chunkURL); err == nil && body != "" {
+			return body
+		}
+	}
+	return ""
+}
+
+func (p *SpotifyCanvas) fetchScript(ctx context.Context, rawURL string) (string, error) {
+	if err := validateProviderURL(rawURL, p.AllowLocalHTTP); err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", canvasUserAgent)
+	resp, err := p.client().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, spotifyBundleBodyLimit+1))
+	if err != nil || len(body) > spotifyBundleBodyLimit {
+		return "", errors.New("script exceeds size limit")
+	}
+	return string(body), nil
+}
+
+func extractSpotifyTOTPSecrets(script string) []spotifyTOTPSecret {
+	var out []spotifyTOTPSecret
+	for _, re := range []*regexp.Regexp{spotifySecretSingleRe, spotifySecretDoubleRe} {
+		for _, m := range re.FindAllStringSubmatch(script, -1) {
+			if len(m) < 3 {
+				continue
+			}
+			ver, err := strconv.Atoi(m[2])
+			if err != nil || ver <= 0 {
+				continue
+			}
+			decoded := unescapeJSString(m[1])
+			codes := make([]int, 0, len(decoded))
+			for _, r := range decoded {
+				codes = append(codes, int(r))
+			}
+			if len(codes) == 0 {
+				continue
+			}
+			out = append(out, spotifyTOTPSecret{Version: ver, Codes: codes})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Version > out[j].Version
+	})
+	return out
+}
+
+func unescapeJSString(body string) string {
+	// First expand \u{...} code point escapes.
+	body = spotifyJSUnicodeBraceRe.ReplaceAllStringFunc(body, func(match string) string {
+		sub := spotifyJSUnicodeBraceRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		cp, err := strconv.ParseInt(sub[1], 16, 32)
+		if err != nil {
+			return match
+		}
+		return string(rune(cp))
+	})
+	var b strings.Builder
+	b.Grow(len(body))
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' || i+1 >= len(body) {
+			b.WriteByte(body[i])
+			continue
+		}
+		i++
+		switch body[i] {
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'v':
+			b.WriteByte('\v')
+		case '0':
+			b.WriteByte(0)
+		case 'x':
+			if i+2 < len(body) {
+				if v, err := strconv.ParseUint(body[i+1:i+3], 16, 8); err == nil {
+					b.WriteRune(rune(v))
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('x')
+		case 'u':
+			if i+4 < len(body) {
+				if v, err := strconv.ParseUint(body[i+1:i+5], 16, 16); err == nil {
+					b.WriteRune(rune(v))
+					i += 4
+					continue
+				}
+			}
+			b.WriteByte('u')
+		default:
+			b.WriteByte(body[i])
+		}
+	}
+	return b.String()
+}
+
+func extractSpotifyQueryHash(script, operation string) string {
+	for _, m := range spotifyOperationDeclRe.FindAllStringSubmatch(script, -1) {
+		if len(m) >= 3 && m[1] == operation {
+			return m[2]
+		}
+	}
+	return ""
+}
+
+// spotifyTOTP computes Spotify web player's 6-digit SHA-1 TOTP code using the
+// secret's character codes XORed with `(index % 33) + 9`, matching BitChord.
+func spotifyTOTP(codes []int, epochMs int64) string {
+	var key strings.Builder
+	for i, code := range codes {
+		key.WriteString(strconv.Itoa(code ^ ((i % 33) + 9)))
+	}
+	var counter [8]byte
+	binary.BigEndian.PutUint64(counter[:], uint64(epochMs/1000/30))
+	mac := hmac.New(sha1.New, []byte(key.String()))
+	_, _ = mac.Write(counter[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 0x0f
+	bin := (uint32(sum[offset]&0x7f) << 24) |
+		(uint32(sum[offset+1]) << 16) |
+		(uint32(sum[offset+2]) << 8) |
+		uint32(sum[offset+3])
+	return fmt.Sprintf("%06d", bin%1_000_000)
 }
 
 func (p *SpotifyCanvas) searchTrack(ctx context.Context, title, artist, album, token string) (string, error) {
+	// Pathfinder v2 searchTracks first (matches BitChord): api.spotify.com/v1/search
+	// returns 429 for web-player tokens.
+	uri, authErr, err := p.searchTrackViaPathfinder(ctx, title, artist, album, token, false)
+	if authErr != nil {
+		return "", authErr
+	}
+	if err == nil && uri != "" {
+		return uri, nil
+	}
+	// Fallback to REST search (e.g. if client token or Pathfinder search fails).
+	return p.searchTrackViaRest(ctx, title, artist, album, token)
+}
+
+func (p *SpotifyCanvas) searchTrackViaPathfinder(ctx context.Context, title, artist, album, token string, retried bool) (string, error, error) {
+	endpoint := strings.TrimSpace(p.PathfinderURL)
+	if endpoint == "" {
+		endpoint = spotifyPathfinderURL
+	}
+	if err := validateProviderURL(endpoint, p.AllowLocalHTTP); err != nil {
+		return "", nil, err
+	}
+	wp := p.getWebPlayer(ctx, retried)
+	searchTerm := strings.TrimSpace(title + " " + artist)
+	if album != "" {
+		searchTerm = strings.TrimSpace(searchTerm + " " + album)
+	}
+	reqPayload := map[string]any{
+		"operationName": "searchTracks",
+		"variables": map[string]any{
+			"searchTerm":          searchTerm,
+			"offset":              0,
+			"limit":               10,
+			"numberOfTopResults":  5,
+			"includeAudiobooks":   false,
+			"includePreReleases":  false,
+			"includeAuthors":      false,
+		},
+		"extensions": map[string]any{
+			"persistedQuery": map[string]any{
+				"version":    1,
+				"sha256Hash": wp.SearchTracksHash,
+			},
+		},
+	}
+	rawBody, err := json.Marshal(reqPayload)
+	if err != nil {
+		return "", nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+	if err != nil {
+		return "", nil, err
+	}
+	p.applyAuthHeaders(req, token)
+	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("App-Platform", "WebPlayer")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", "en")
+
+	resp, err := p.client().Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		p.invalidateToken("Spotify session expired or unauthorized", true)
+		return "", errors.New("Spotify session expired or unauthorized"), nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, spotifyBodyLimit+1))
+	if err != nil || len(body) > spotifyBodyLimit {
+		return "", nil, errors.New("spotify pathfinder search response invalid")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", nil, fmt.Errorf("spotify pathfinder search HTTP %d", resp.StatusCode)
+	}
+
+	var parsed struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Data struct {
+			SearchV2 struct {
+				TracksV2 struct {
+					Items []struct {
+						Item struct {
+							Data struct {
+								ID      string `json:"id"`
+								URI     string `json:"uri"`
+								Name    string `json:"name"`
+								Artists struct {
+									Items []struct {
+										Profile struct {
+											Name string `json:"name"`
+										} `json:"profile"`
+									} `json:"items"`
+								} `json:"artists"`
+								AlbumOfTrack struct {
+									Name string `json:"name"`
+								} `json:"albumOfTrack"`
+							} `json:"data"`
+						} `json:"item"`
+					} `json:"items"`
+				} `json:"tracksV2"`
+			} `json:"searchV2"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", nil, err
+	}
+	for _, gqlErr := range parsed.Errors {
+		if strings.Contains(strings.ToLower(gqlErr.Message), "persistedquerynotfound") && !retried {
+			return p.searchTrackViaPathfinder(ctx, title, artist, album, token, true)
+		}
+	}
+
+	wantAlbum := normalizeCanvasText(album)
+	var fallbackURI string
+	for _, entry := range parsed.Data.SearchV2.TracksV2.Items {
+		item := entry.Item.Data
+		uri := strings.TrimSpace(item.URI)
+		if uri == "" && strings.TrimSpace(item.ID) != "" {
+			uri = "spotify:track:" + strings.TrimSpace(item.ID)
+		}
+		if uri == "" || strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		artists := make([]string, 0, len(item.Artists.Items))
+		for _, a := range item.Artists.Items {
+			if name := strings.TrimSpace(a.Profile.Name); name != "" {
+				artists = append(artists, name)
+			}
+		}
+		if !matchCanvasTrackAndArtists(item.Name, artists, title, artist) {
+			continue
+		}
+		if wantAlbum != "" && normalizeCanvasText(item.AlbumOfTrack.Name) == wantAlbum {
+			return uri, nil, nil
+		}
+		if fallbackURI == "" {
+			fallbackURI = uri
+		}
+	}
+	if fallbackURI != "" {
+		return fallbackURI, nil, nil
+	}
+	return "", nil, errors.New("spotify pathfinder matching track not found")
+}
+
+func (p *SpotifyCanvas) searchTrackViaRest(ctx context.Context, title, artist, album, token string) (string, error) {
 	base := strings.TrimSpace(p.SearchURL)
 	if base == "" {
 		base = spotifySearchURL
@@ -325,7 +993,7 @@ func (p *SpotifyCanvas) searchTrack(ctx context.Context, title, artist, album, t
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		p.invalidateToken("Spotify session expired or unauthorized")
+		p.invalidateToken("Spotify session expired or unauthorized", true)
 		return "", errors.New("Spotify session expired or unauthorized")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -386,7 +1054,7 @@ func (p *SpotifyCanvas) searchTrack(ctx context.Context, title, artist, album, t
 }
 
 func (p *SpotifyCanvas) fetchCanvasURL(ctx context.Context, trackURI, token string) (string, error) {
-	urlFromPathfinder, authErr, err := p.fetchCanvasViaPathfinder(ctx, trackURI, token)
+	urlFromPathfinder, authErr, err := p.fetchCanvasViaPathfinder(ctx, trackURI, token, false)
 	if authErr != nil {
 		return "", authErr
 	}
@@ -403,7 +1071,7 @@ func (p *SpotifyCanvas) fetchCanvasURL(ctx context.Context, trackURI, token stri
 	return "", errors.New("spotify canvas clip not available for track")
 }
 
-func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, token string) (string, error, error) {
+func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, token string, retried bool) (string, error, error) {
 	endpoint := strings.TrimSpace(p.PathfinderURL)
 	if endpoint == "" {
 		endpoint = spotifyPathfinderURL
@@ -411,13 +1079,14 @@ func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, 
 	if err := validateProviderURL(endpoint, p.AllowLocalHTTP); err != nil {
 		return "", nil, err
 	}
+	wp := p.getWebPlayer(ctx, retried)
 	reqPayload := map[string]any{
 		"operationName": "canvas",
 		"variables":     map[string]any{"trackUri": trackURI},
 		"extensions": map[string]any{
 			"persistedQuery": map[string]any{
 				"version":    1,
-				"sha256Hash": spotifyKnownCanvasHash,
+				"sha256Hash": wp.CanvasHash,
 			},
 		},
 	}
@@ -430,8 +1099,8 @@ func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, 
 		return "", nil, err
 	}
 	p.applyAuthHeaders(req, token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("App-platform", "WebPlayer")
+	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("App-Platform", "WebPlayer")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Language", "en")
 
@@ -441,7 +1110,7 @@ func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		p.invalidateToken("Spotify session expired or unauthorized")
+		p.invalidateToken("Spotify session expired or unauthorized", true)
 		return "", errors.New("Spotify session expired or unauthorized"), nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -452,6 +1121,9 @@ func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, 
 		return "", nil, errors.New("spotify pathfinder response invalid")
 	}
 	var parsed struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 		Data struct {
 			TrackUnion struct {
 				Canvas struct {
@@ -463,6 +1135,11 @@ func (p *SpotifyCanvas) fetchCanvasViaPathfinder(ctx context.Context, trackURI, 
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return "", nil, err
+	}
+	for _, gqlErr := range parsed.Errors {
+		if strings.Contains(strings.ToLower(gqlErr.Message), "persistedquerynotfound") && !retried {
+			return p.fetchCanvasViaPathfinder(ctx, trackURI, token, true)
+		}
 	}
 	candidate := strings.TrimSpace(parsed.Data.TrackUnion.Canvas.URL)
 	if candidate == "" || !spotifyVideoURLRe.MatchString(candidate) {
@@ -499,7 +1176,7 @@ func (p *SpotifyCanvas) fetchCanvasViaCanvaz(ctx context.Context, trackURI, toke
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		p.invalidateToken("Spotify session expired or unauthorized")
+		p.invalidateToken("Spotify session expired or unauthorized", true)
 		return "", errors.New("Spotify session expired or unauthorized"), nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -561,10 +1238,15 @@ func (p *SpotifyCanvas) setLastError(msg string) {
 	p.mu.Unlock()
 }
 
-func (p *SpotifyCanvas) invalidateToken(msg string) {
+func (p *SpotifyCanvas) invalidateToken(msg string, expired bool) {
 	p.mu.Lock()
 	p.cachedAccessToken = ""
 	p.accessTokenExpires = time.Time{}
+	p.cachedClientToken = ""
+	p.clientTokenExpires = time.Time{}
+	if expired {
+		p.sessionExpired = true
+	}
 	p.lastError = msg
 	p.mu.Unlock()
 }

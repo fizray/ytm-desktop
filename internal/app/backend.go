@@ -49,7 +49,6 @@ type Backend struct {
 	Artwork           *artwork.Service
 	AppleMusic        *artwork.AppleMusic
 	Genres            *artwork.MusicBrainz
-	Signature         *artwork.SignatureClient
 	mu                sync.Mutex
 	backupMu          sync.Mutex
 	historyMu         sync.RWMutex
@@ -161,10 +160,11 @@ func New(dir string) (*Backend, error) {
 	}
 	lyricsService := lyrics.New([]lyrics.Provider{lyrics.LRCLIB{}, lyrics.PlainProvider{Fetch: func(ctx context.Context, t lyrics.Track) (string, error) { return ytmLyricsFetch(ctx, c, t) }}}, lyrics.Config{Priority: features.LyricsProviders, Disabled: features.LyricsDisabled, PreferWords: features.LyricsPreferWords, Offset: 0})
 	translator := lyrics.NewTranslator(s)
-	apple := artwork.NewAppleMusic(s)
+	apple := artwork.NewAppleMusic()
 	apple.SetStorefront(features.AppleMusicStorefront)
-	art := artwork.New([]artwork.Provider{apple, artwork.ITunes{}}, artwork.Config{Priority: features.ArtworkProviders, Disabled: features.ArtworkDisabled, Metered: features.ArtworkMetered, DisableOnMetered: features.ArtworkDisableOnMetered})
-	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, ImageHTTP: imageClient(), Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator, Artwork: art, AppleMusic: apple, Genres: artwork.NewMusicBrainz(), Signature: &artwork.SignatureClient{}}, nil
+	spotify := artwork.NewSpotifyCanvas(s)
+	art := artwork.New([]artwork.Provider{apple, artwork.NewTidalCanvas(), spotify}, artwork.Config{Priority: features.ArtworkProviders, Disabled: features.ArtworkDisabled})
+	return &Backend{Store: s, Music: c, Resolver: resolver, ImageCache: imageCache, ImageHTTP: imageClient(), Browser: &auth.Browser{Dir: s.Dir}, LastFM: scrobble.New(s), ListenBrainz: integrations.NewListenBrainz(s), Discord: integrations.NewDiscord(), History: music.NewHistory(c), LocalHistory: local, Features: features, Lyrics: lyricsService, Translator: translator, Artwork: art, AppleMusic: apple, Genres: artwork.NewMusicBrainz()}, nil
 }
 func (b *Backend) Run(ctx context.Context) {
 	go func() { _ = b.Music.Bootstrap(ctx) }()
@@ -501,7 +501,7 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		if b.NativeMedia != nil {
 			mediaStatus = b.NativeMedia.Status()
 		}
-		jsonOut(w, map[string]any{"nativeMedia": mediaStatus, "autoMetered": b.AutoMetered(), "google": map[string]any{"connected": s.Cookies != "" && !b.Music.Expired(), "expired": b.Music.Expired(), "name": s.Name}, "lastfm": b.LastFM.Status(), "history": b.History.Status(), "version": "0.1.0"})
+		jsonOut(w, map[string]any{"nativeMedia": mediaStatus, "google": map[string]any{"connected": s.Cookies != "" && !b.Music.Expired(), "expired": b.Music.Expired(), "name": s.Name}, "lastfm": b.LastFM.Status(), "history": b.History.Status(), "version": "0.1.0"})
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		s, e := b.Store.State()
@@ -1022,20 +1022,8 @@ func preserveOmittedFeatures(v *Features, previous Features, raw map[string]json
 	if _, ok := raw["artworkDisabled"]; !ok {
 		v.ArtworkDisabled = previous.ArtworkDisabled
 	}
-	if _, ok := raw["artworkDisableOnMetered"]; !ok {
-		v.ArtworkDisableOnMetered = previous.ArtworkDisableOnMetered
-	}
-	if _, ok := raw["artworkMetered"]; !ok {
-		v.ArtworkMetered = previous.ArtworkMetered
-	}
-	if _, ok := raw["artworkMeteredMode"]; !ok {
-		v.ArtworkMeteredMode = previous.ArtworkMeteredMode
-	}
 	if _, ok := raw["appleMusicStorefront"]; !ok {
 		v.AppleMusicStorefront = previous.AppleMusicStorefront
-	}
-	if _, ok := raw["signatureBaseUrl"]; !ok {
-		v.SignatureBaseURL = previous.SignatureBaseURL
 	}
 	if _, ok := raw["genreEnabled"]; !ok {
 		v.GenreEnabled = previous.GenreEnabled

@@ -256,11 +256,7 @@ func TestAPIRejectsCrossOriginAndKeepsSecretsPrivate(t *testing.T) {
 	}
 }
 
-func TestStatusAutoMeteredAndPreferencesPreserveMeteredMode(t *testing.T) {
-	prevDetect := detectAutoMetered
-	detectAutoMetered = func() bool { return true }
-	t.Cleanup(func() { detectAutoMetered = prevDetect })
-
+func TestStatusOmitsMeteredAndPreferencesPreserveArtworkStorefront(t *testing.T) {
 	b, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -274,15 +270,12 @@ func TestStatusAutoMeteredAndPreferencesPreserveMeteredMode(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", w.Code, w.Body.String())
 	}
-	var status struct {
-		AutoMetered bool `json:"autoMetered"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || !status.AutoMetered {
-		t.Fatalf("expected autoMetered=true in /api/status, got %s (%v)", w.Body.String(), err)
+	if strings.Contains(w.Body.String(), "autoMetered") {
+		t.Fatalf("expected autoMetered removed from /api/status, got %s", w.Body.String())
 	}
 
 	b.mu.Lock()
-	b.Features.ArtworkMeteredMode = "unmetered"
+	b.Features.AppleMusicStorefront = "jp"
 	b.mu.Unlock()
 
 	put := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(`{"version":1,"hiddenShelves":[],"theme":"system","font":"system","playerMode":"full","language":"id","musicOnly":true,"audioCacheBytes":536870912,"imageCacheBytes":134217728}`))
@@ -296,8 +289,8 @@ func TestStatusAutoMeteredAndPreferencesPreserveMeteredMode(t *testing.T) {
 	if err := json.Unmarshal(pw.Body.Bytes(), &prefs); err != nil {
 		t.Fatal(err)
 	}
-	if prefs.ArtworkMeteredMode != "unmetered" {
-		t.Fatalf("omitted artworkMeteredMode was not preserved: got %q, want %q", prefs.ArtworkMeteredMode, "unmetered")
+	if prefs.AppleMusicStorefront != "jp" {
+		t.Fatalf("omitted appleMusicStorefront was not preserved: got %q, want %q", prefs.AppleMusicStorefront, "jp")
 	}
 }
 

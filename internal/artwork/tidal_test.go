@@ -51,7 +51,7 @@ func TestTidalCanvasTrackLookupMatchingAndAlbumPreference(t *testing.T) {
 	p.AllowLocalHTTP = true
 
 	got, err := p.Lookup(context.Background(), Query{
-		Title:  "Crazy in Love",
+		Title:  "Crazy in Love (Official Video)",
 		Artist: "Beyonce feat. Jay-Z",
 		Album:  "Dangerously in Love",
 	})
@@ -64,6 +64,36 @@ func TestTidalCanvasTrackLookupMatchingAndAlbumPreference(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected 1 HTTP call, got %d", calls.Load())
+	}
+}
+
+func TestTidalCanvasRetriesWithoutAlbumWhenAlbumQueryMisses(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if strings.Contains(r.URL.Query().Get("query"), "Deluxe") {
+			_, _ = w.Write([]byte(`{"tracks":{"items":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"tracks":{"items":[{"title":"Blinding Lights","artists":[{"name":"The Weeknd"}],"album":{"title":"After Hours","videoCover":"11111111-2222-3333-4444-555555555555"}}]}}`))
+	}))
+	defer server.Close()
+
+	p := NewTidalCanvas()
+	p.BaseURL = server.URL
+	p.HTTP = server.Client()
+	p.AllowLocalHTTP = true
+
+	got, err := p.Lookup(context.Background(), Query{
+		Title:  "Blinding Lights",
+		Artist: "The Weeknd",
+		Album:  "After Hours (Deluxe)",
+	})
+	if err != nil || !strings.Contains(got.MotionURL, "11111111/2222/3333/4444/555555555555/1280x1280.mp4") {
+		t.Fatalf("tidal retry without album failed: %+v %v", got, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 calls (with album then fallback), got %d", calls.Load())
 	}
 }
 
@@ -113,39 +143,29 @@ func TestTidalCoverURLValidation(t *testing.T) {
 	}
 }
 
-func TestTidalCanvasRespectsMeteredPolicy(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		_, _ = w.Write([]byte(`{"tracks":{"items":[]}}`))
-	}))
-	defer server.Close()
-
-	tidal := NewTidalCanvas()
-	tidal.BaseURL = server.URL
-	tidal.HTTP = server.Client()
-	tidal.AllowLocalHTTP = true
-
-	svc := New([]Provider{tidal}, Config{
-		Priority:         []string{"tidal"},
-		MeteredMode:      "auto",
-		AutoMetered:      func() bool { return true },
-		DisableOnMetered: true,
-	})
-	got, statuses := svc.Lookup(context.Background(), Query{Title: "Song", Artist: "Artist"})
-	if got.Status != "fallback" || calls.Load() != 0 || len(statuses) != 1 || statuses[0].State != "metered-disabled" {
-		t.Fatalf("auto-metered did not block tidal network: res=%+v statuses=%+v calls=%d", got, statuses, calls.Load())
-	}
-}
-
 func TestLiveCanvasProvidersOptIn(t *testing.T) {
 	if os.Getenv("YTM_LIVE_ARTWORK") != "1" {
-		t.Skip("set YTM_LIVE_ARTWORK=1 to run live read checks for Tidal/Apple/Community Canvas")
+		t.Skip("set YTM_LIVE_ARTWORK=1 to run live read checks for Apple Music / Tidal / Spotify web bundle")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// 1. Tidal public embed search read check (no account required).
+	// 1. Apple Music anonymous web player token + song motion artwork check.
+	apple := NewAppleMusic()
+	aSong, aSongErr := apple.Lookup(ctx, Query{Title: "Blinding Lights", Artist: "The Weeknd", Album: "After Hours"})
+	t.Logf("Apple Music song live check: res=%+v err=%v", aSong, aSongErr)
+	if aSongErr != nil {
+		t.Fatalf("Apple Music live song lookup failed: %v", aSongErr)
+	}
+
+	// 2. Apple public artist page check.
+	aArtist, aArtistErr := apple.Lookup(ctx, Query{ArtistOnly: true, Artist: "The Weeknd"})
+	t.Logf("Apple Music artist live check: res=%+v err=%v", aArtist, aArtistErr)
+	if aArtistErr == nil && aArtist.ArtistArtworkURL == "" {
+		t.Fatalf("apple public artist returned ok without artwork: %+v", aArtist)
+	}
+
+	// 3. Tidal public embed search check.
 	tidal := NewTidalCanvas()
 	tRes, tErr := tidal.Lookup(ctx, Query{Title: "Blinding Lights", Artist: "The Weeknd", Album: "After Hours"})
 	t.Logf("Tidal live check: res=%+v err=%v", tRes, tErr)
@@ -153,19 +173,9 @@ func TestLiveCanvasProvidersOptIn(t *testing.T) {
 		t.Fatalf("unexpected tidal live URL: %q", tRes.MotionURL)
 	}
 
-	// 2. Apple public artist page read check (no developer token required).
-	apple := &AppleMusic{HTTP: &http.Client{Timeout: 8 * time.Second}, BaseURL: "https://api.music.apple.com/v1/catalog", Storefront: "us"}
-	aRes, aErr := apple.Lookup(ctx, Query{ArtistOnly: true, Artist: "The Weeknd"})
-	t.Logf("Apple public artist live check: res=%+v err=%v", aRes, aErr)
-	if aErr == nil && aRes.ArtistArtworkURL == "" {
-		t.Fatalf("apple public artist returned ok without artwork: %+v", aRes)
-	}
-
-	// 3. Community Canvas manifest read check.
-	comm := NewCommunityCanvas()
-	entries, cErr := comm.entries(ctx)
-	t.Logf("Community live manifest check: entries=%d err=%v", len(entries), cErr)
-	if cErr != nil {
-		t.Fatalf("community manifest live read failed: %v", cErr)
-	}
+	// 4. Spotify web player bundle read check (no cookie needed).
+	sp := NewSpotifyCanvas(nil)
+	wp := sp.getWebPlayer(ctx, true)
+	t.Logf("Spotify web player scrape: version=%s secretVer=%d complete=%v canvasHash=%s searchHash=%s",
+		wp.ClientVersion, wp.Secret.Version, wp.Complete, wp.CanvasHash, wp.SearchTracksHash)
 }

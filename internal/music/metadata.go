@@ -2,6 +2,9 @@ package music
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -157,4 +160,102 @@ func SearchAudioCounterpart(ctx context.Context, original model.Item, search fun
 		return original, false, nil
 	}
 	return candidate, true, nil
+}
+
+var (
+	googleThumbSizeSuffixRe = regexp.MustCompile(`=[^/=]*$`)
+	googleThumbWHRe         = regexp.MustCompile(`(?:^|[=-])w(\d+)-h(\d+)(?:-|$)`)
+	mzStaticSizeRe          = regexp.MustCompile(`/(\d+)x(\d+)([a-zA-Z0-9_-]{0,8})\.(jpg|jpeg|png|webp)$`)
+	ytimgSmallThumbRe       = regexp.MustCompile(`/(?:default|mqdefault)\.(jpg|webp)$`)
+)
+
+// standardSquareSizes matches YouTube Music's cached square CDN variants
+// (same set as BitChord's SQUARE_SIZES) so googleusercontent never 429s on
+// uncached arbitrary dimensions.
+var standardSquareSizes = []int{60, 120, 226, 544, 1200}
+
+func snapSquareArtworkSize(px int) int {
+	if px <= 0 {
+		return 1200
+	}
+	for _, s := range standardSquareSizes {
+		if s >= px {
+			return s
+		}
+	}
+	return standardSquareSizes[len(standardSquareSizes)-1]
+}
+
+// UpgradeThumbnailURL rewrites resizable thumbnail URLs (lh3.googleusercontent.com,
+// ggpht.com, mzstatic.com, and small ytimg.com variants) to a crisp cached size
+// suitable for targetPx without distorting non-square artwork.
+func UpgradeThumbnailURL(raw string, targetPx int) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return raw
+	}
+	host := strings.ToLower(u.Hostname())
+	snapped := snapSquareArtworkSize(targetPx)
+
+	if host == "googleusercontent.com" || strings.HasSuffix(host, ".googleusercontent.com") ||
+		host == "ggpht.com" || strings.HasSuffix(host, ".ggpht.com") {
+		suffix := googleThumbSizeSuffixRe.FindString(u.Path)
+		if suffix != "" {
+			if m := googleThumbWHRe.FindStringSubmatch(suffix); len(m) == 3 {
+				w, _ := strconv.Atoi(m[1])
+				h, _ := strconv.Atoi(m[2])
+				if w > 0 && h > 0 && absDiff(w, h) > 2 {
+					if w >= snapped && h >= snapped {
+						return raw
+					}
+					newW := snapped
+					newH := int(math.Round(float64(snapped) * float64(h) / float64(w)))
+					if newH < 1 {
+						newH = 1
+					}
+					u.Path = googleThumbSizeSuffixRe.ReplaceAllString(u.Path, fmt.Sprintf("=w%d-h%d-l90-rj", newW, newH))
+					return u.String()
+				}
+			}
+			u.Path = googleThumbSizeSuffixRe.ReplaceAllString(u.Path, fmt.Sprintf("=w%d-h%d-l90-rj", snapped, snapped))
+			return u.String()
+		}
+		if u.Path != "" && !strings.HasSuffix(u.Path, "/") {
+			u.Path += fmt.Sprintf("=w%d-h%d-l90-rj", snapped, snapped)
+			return u.String()
+		}
+		return raw
+	}
+
+	if host == "mzstatic.com" || strings.HasSuffix(host, ".mzstatic.com") {
+		if m := mzStaticSizeRe.FindStringSubmatch(u.Path); len(m) == 5 {
+			w, _ := strconv.Atoi(m[1])
+			h, _ := strconv.Atoi(m[2])
+			if w > 0 && h > 0 && w == h && w < snapped {
+				u.Path = mzStaticSizeRe.ReplaceAllString(u.Path, fmt.Sprintf("/%dx%d%s.%s", snapped, snapped, m[3], m[4]))
+				return u.String()
+			}
+		}
+		return raw
+	}
+
+	if (host == "ytimg.com" || strings.HasSuffix(host, ".ytimg.com")) && snapped >= 226 {
+		if ytimgSmallThumbRe.MatchString(u.Path) {
+			u.Path = ytimgSmallThumbRe.ReplaceAllString(u.Path, "/hqdefault.$1")
+			return u.String()
+		}
+	}
+
+	return raw
+}
+
+func absDiff(a, b int) int {
+	if a < b {
+		return b - a
+	}
+	return a - b
 }

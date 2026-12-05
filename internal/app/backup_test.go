@@ -111,30 +111,24 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 		return w
 	}
 	setArtwork := func(providers string, genre bool) {
-		w := request("PUT", "/api/artwork/preferences", `{"providers":["`+providers+`"],"disabled":{},"disableOnMetered":true,"metered":true,"storefront":"gb","genreEnabled":`+map[bool]string{true: "true", false: "false"}[genre]+`}`)
+		w := request("PUT", "/api/artwork/preferences", `{"providers":["`+providers+`"],"disabled":{},"storefront":"gb","genreEnabled":`+map[bool]string{true: "true", false: "false"}[genre]+`}`)
 		if w.Code != 200 {
 			t.Fatalf("set artwork preferences: %d %s", w.Code, w.Body.String())
 		}
 	}
-	setArtwork("itunes", true)
-	if w := request("PUT", "/api/artwork/signature", `{"baseUrl":"https://signature.example/api","apiKey":"signature-private-key"}`); w.Code != 200 {
-		t.Fatalf("configure signature API: %d %s", w.Code, w.Body.String())
-	}
+	setArtwork("tidal", true)
 	b.recordSearch("saved query")
 	if err = b.LocalHistory.Record(store.ListeningEvent{SessionID: "session-a", TrackID: "track-a", Title: "Saved song", Artist: "Artist", StartedAt: time.Now().UTC(), DurationSeconds: 42}); err != nil {
 		t.Fatal(err)
 	}
-	if err = b.AppleMusic.ConfigureToken("apple-private-token"); err != nil {
-		t.Fatal(err)
-	}
-	if err = b.Store.SaveSecret("artwork-signature", "signature-private-key"); err != nil {
+	if err = b.SpotifyCanvas().ConfigureSession("AQB_private_spotify_session_cookie", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	export := request("GET", "/api/backup", "")
 	if export.Code != 200 {
 		t.Fatalf("export: %d %s", export.Code, export.Body.String())
 	}
-	if strings.Contains(export.Body.String(), "apple-private-token") || strings.Contains(export.Body.String(), "signature-private-key") {
+	if strings.Contains(export.Body.String(), "AQB_private_spotify_session_cookie") {
 		t.Fatal("backup exported a provider secret")
 	}
 	var bundle map[string]json.RawMessage
@@ -145,21 +139,17 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 		t.Fatal("backup omits artwork preferences or search history")
 	}
 	setArtwork("spotify", false)
-	if w := request("PUT", "/api/artwork/signature", `{"baseUrl":"https://other.example/api","apiKey":"new-private-key"}`); w.Code != 200 {
-		t.Fatalf("change signature API: %d %s", w.Code, w.Body.String())
-	}
 	b.recordSearch("changed query")
 	importBody, _ := json.Marshal(bundle)
 	if w := request("POST", "/api/backup", string(importBody)); w.Code != 200 {
 		t.Fatalf("import: %d %s", w.Code, w.Body.String())
 	}
 	art := request("GET", "/api/artwork/preferences", "")
-	if !strings.Contains(art.Body.String(), `"providers":["itunes"]`) || !strings.Contains(art.Body.String(), `"genreEnabled":true`) || !strings.Contains(art.Body.String(), `"baseUrl":"https://signature.example/api"`) {
+	if !strings.Contains(art.Body.String(), `"providers":["tidal"]`) || !strings.Contains(art.Body.String(), `"genreEnabled":true`) {
 		t.Fatalf("artwork preferences not restored: %s", art.Body.String())
 	}
-	var retainedSecret string
-	if err = b.Store.LoadSecret("artwork-signature", &retainedSecret); err != nil || retainedSecret != "new-private-key" || !b.AppleMusic.Configured() {
-		t.Fatalf("backup changed or cleared provider secrets: %q %v", retainedSecret, err)
+	if !b.SpotifyCanvas().Connected() {
+		t.Fatalf("backup changed or cleared spotify provider secret")
 	}
 	search := request("GET", "/api/search-history", "")
 	if search.Body.String() != `["saved query"]`+"\n" {
@@ -183,7 +173,7 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 	}
 	art = request("GET", "/api/artwork/preferences", "")
 	search = request("GET", "/api/search-history", "")
-	if !strings.Contains(art.Body.String(), `"providers":["itunes"]`) || search.Body.String() != `["saved query"]`+"\n" {
+	if !strings.Contains(art.Body.String(), `"providers":["tidal"]`) || search.Body.String() != `["saved query"]`+"\n" {
 		t.Fatalf("legacy backup reset absent groups: artwork=%s search=%s", art.Body.String(), search.Body.String())
 	}
 	var sidecar ArtworkPreferences
