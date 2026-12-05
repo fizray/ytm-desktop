@@ -59,3 +59,62 @@ func TestAudioCounterpartRetainsNonLatinIdentity(t *testing.T) {
 		t.Fatal("different Japanese albums matched")
 	}
 }
+
+func TestUpgradeThumbnailURL(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		px   int
+		want string
+	}{
+		{
+			name: "lh3 square w60 upgrades to 1200",
+			raw:  "https://lh3.googleusercontent.com/abc123=w60-h60-l90-rj",
+			px:   1200,
+			want: "https://lh3.googleusercontent.com/abc123=w1200-h1200-l90-rj",
+		},
+		{
+			name: "lh3 square s120 snaps to 544",
+			raw:  "https://lh3.googleusercontent.com/abc123=s120-c-k-c0x00ffffff-no-rj",
+			px:   400,
+			want: "https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj",
+		},
+		{
+			name: "lh3 non-square banner preserves aspect ratio",
+			raw:  "https://lh3.googleusercontent.com/banner=w400-h200-l90-rj",
+			px:   1200,
+			want: "https://lh3.googleusercontent.com/banner=w1200-h600-l90-rj",
+		},
+		{
+			name: "ggpht without suffix gets square params",
+			raw:  "https://yt3.ggpht.com/avatar123",
+			px:   226,
+			want: "https://yt3.ggpht.com/avatar123=w226-h226-l90-rj",
+		},
+		{
+			name: "mzstatic upgrades small square",
+			raw:  "https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg",
+			px:   1200,
+			want: "https://is1-ssl.mzstatic.com/image/thumb/a/1200x1200bb.jpg",
+		},
+		{
+			name: "ytimg upgrades mqdefault to hqdefault",
+			raw:  "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
+			px:   544,
+			want: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+		},
+		{
+			name: "non-https unchanged",
+			raw:  "http://lh3.googleusercontent.com/a=w60-h60",
+			px:   1200,
+			want: "http://lh3.googleusercontent.com/a=w60-h60",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UpgradeThumbnailURL(tc.raw, tc.px); got != tc.want {
+				t.Fatalf("UpgradeThumbnailURL(%q, %d) = %q, want %q", tc.raw, tc.px, got, tc.want)
+			}
+		})
+	}
+}

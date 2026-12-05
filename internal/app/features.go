@@ -1,8 +1,10 @@
 package app
 
-import "errors"
-import "strconv"
-import "strings"
+import (
+	"errors"
+	"strconv"
+	"strings"
+)
 
 type Features struct {
 	Version                    int             `json:"version"`
@@ -38,11 +40,7 @@ type Features struct {
 	LyricsRomanizationLanguage string          `json:"lyricsRomanizationLanguage"`
 	ArtworkProviders           []string        `json:"artworkProviders"`
 	ArtworkDisabled            map[string]bool `json:"artworkDisabled"`
-	ArtworkDisableOnMetered    bool            `json:"artworkDisableOnMetered"`
-	ArtworkMetered             bool            `json:"artworkMetered"`
-	ArtworkMeteredMode         string          `json:"artworkMeteredMode,omitempty"`
 	AppleMusicStorefront       string          `json:"appleMusicStorefront"`
-	SignatureBaseURL           string          `json:"signatureBaseUrl"`
 	GenreEnabled               bool            `json:"genreEnabled"`
 }
 
@@ -52,34 +50,78 @@ func normalizeFeatures(f *Features) {
 	if f.CoverTint == nil {
 		f.CoverTint = boolPtr(true)
 	}
+	sanitizeArtworkFeatures(f)
+}
+
+// sanitizeArtworkFeatures upgrades legacy persisted artwork provider lists
+// (which may contain removed "itunes" or "community" entries) without failing
+// startup or backup restore.
+func sanitizeArtworkFeatures(f *Features) {
+	cleaned := make([]string, 0, len(f.ArtworkProviders))
+	seen := map[string]bool{}
+	for _, id := range f.ArtworkProviders {
+		if id == "itunes" || id == "community" || id == "signature" {
+			continue
+		}
+		if id == "apple-music" {
+			id = "apple"
+		}
+		if !validArtworkProviderID(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		cleaned = append(cleaned, id)
+	}
+	if len(cleaned) == 0 {
+		cleaned = []string{"apple", "tidal", "spotify"}
+	}
+	f.ArtworkProviders = cleaned
+	if f.ArtworkDisabled == nil {
+		f.ArtworkDisabled = map[string]bool{}
+	} else {
+		nextDisabled := make(map[string]bool, len(f.ArtworkDisabled))
+		for id, disabled := range f.ArtworkDisabled {
+			if id == "itunes" || id == "community" || id == "signature" {
+				continue
+			}
+			if id == "apple-music" {
+				id = "apple"
+			}
+			if validArtworkProviderID(id) && disabled {
+				nextDisabled[id] = true
+			}
+		}
+		f.ArtworkDisabled = nextDisabled
+	}
+	if strings.TrimSpace(f.AppleMusicStorefront) == "" {
+		f.AppleMusicStorefront = "us"
+	} else {
+		f.AppleMusicStorefront = strings.ToLower(strings.TrimSpace(f.AppleMusicStorefront))
+	}
 }
 
 func DefaultFeatures() Features {
-	return Features{Version: 1, HiddenShelves: []string{}, Theme: "system", CoverTint: boolPtr(true), Font: "system", PlayerMode: "full", Language: "id", AudioCacheBytes: 512 << 20, ImageCacheBytes: 128 << 20, ScrobbleMinTrackSeconds: 30, DiscordActivity: "track", LyricsBlurInactive: true, LyricsProviders: []string{"lrclib", "youtube-music"}, LyricsDisabled: map[string]bool{}, ArtworkProviders: []string{"tidal", "apple", "community", "spotify"}, ArtworkDisabled: map[string]bool{"spotify": true}, ArtworkMeteredMode: "auto", AppleMusicStorefront: "us"}
-}
-
-func (f Features) EffectiveMeteredMode() string {
-	switch f.ArtworkMeteredMode {
-	case "auto", "metered", "unmetered":
-		return f.ArtworkMeteredMode
-	default:
-		if f.ArtworkMetered {
-			return "metered"
-		}
-		return "auto"
+	return Features{
+		Version:                 1,
+		HiddenShelves:           []string{},
+		Theme:                   "system",
+		CoverTint:               boolPtr(true),
+		Font:                    "system",
+		PlayerMode:              "full",
+		Language:                "id",
+		AudioCacheBytes:         512 << 20,
+		ImageCacheBytes:         128 << 20,
+		ScrobbleMinTrackSeconds: 30,
+		DiscordActivity:         "track",
+		LyricsBlurInactive:      true,
+		LyricsProviders:         []string{"lrclib", "youtube-music"},
+		LyricsDisabled:          map[string]bool{},
+		ArtworkProviders:        []string{"apple", "tidal", "spotify"},
+		ArtworkDisabled:         map[string]bool{"spotify": true},
+		AppleMusicStorefront:    "us",
 	}
 }
 
-func (f Features) IsMetered(autoMetered bool) bool {
-	switch f.ArtworkMeteredMode {
-	case "metered":
-		return true
-	case "unmetered":
-		return false
-	default:
-		return f.ArtworkMetered || autoMetered
-	}
-}
 func (f Features) Validate() error {
 	if f.Version != 1 || len(f.HiddenShelves) > 100 || f.Theme != "system" && f.Theme != "light" && f.Theme != "dark" && f.Theme != "oled" || f.Font != "system" && f.Font != "sans" && f.Font != "serif" || f.PlayerMode != "full" && f.PlayerMode != "compact" || len(f.Language) > 16 || f.CrossfadeSeconds < 0 || f.CrossfadeSeconds > 12 || f.AudioCacheBytes < 1<<20 || f.AudioCacheBytes > 20<<30 || f.ImageCacheBytes < 1<<20 || f.ImageCacheBytes > 4<<30 || f.ScrobbleMinTrackSeconds < 0 || f.ScrobbleMinTrackSeconds > 3600 || f.ScrobbleMinListenedSeconds < 0 || f.ScrobbleMinListenedSeconds > 3600 || f.ScrobbleMinPercent < 0 || f.ScrobbleMinPercent > 100 || len(f.DiscordClientID) > 32 || f.DiscordActivity != "track" && f.DiscordActivity != "artist" && f.DiscordActivity != "app" {
 		return errors.New("invalid preferences")
@@ -113,11 +155,8 @@ func (f Features) Validate() error {
 			return errors.New("invalid disabled lyrics provider")
 		}
 	}
-	if len(f.ArtworkProviders) > 8 || len(f.ArtworkDisabled) > 8 || len(f.AppleMusicStorefront) > 3 || len(f.SignatureBaseURL) > 500 {
+	if len(f.ArtworkProviders) > 8 || len(f.ArtworkDisabled) > 8 || len(f.AppleMusicStorefront) > 3 {
 		return errors.New("invalid artwork preferences")
-	}
-	if f.ArtworkMeteredMode != "" && f.ArtworkMeteredMode != "auto" && f.ArtworkMeteredMode != "metered" && f.ArtworkMeteredMode != "unmetered" {
-		return errors.New("invalid artwork metered mode")
 	}
 	aSeen := map[string]bool{}
 	for _, id := range f.ArtworkProviders {
@@ -134,9 +173,6 @@ func (f Features) Validate() error {
 			return errors.New("invalid disabled artwork provider")
 		}
 	}
-	if f.SignatureBaseURL != "" && safeSignatureURL(f.SignatureBaseURL) != nil {
-		return errors.New("signature URL must use HTTPS or localhost")
-	}
 	for _, s := range f.HiddenShelves {
 		if len(s) == 0 || len(s) > 120 {
 			return errors.New("invalid shelf id")
@@ -147,7 +183,7 @@ func (f Features) Validate() error {
 
 func validArtworkProviderID(id string) bool {
 	switch id {
-	case "tidal", "apple", "apple-music", "itunes", "community", "spotify":
+	case "apple", "apple-music", "tidal", "spotify":
 		return true
 	default:
 		return false

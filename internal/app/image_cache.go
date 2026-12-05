@@ -16,15 +16,15 @@ import (
 
 const maxImageBytes int64 = 10 << 20
 
-var errImageNetworkDisabled = errors.New("image network disabled on metered connection")
-
 func cacheImage(ctx context.Context, cache *music.DiskCache, client *http.Client, raw string) ([]byte, string, error) {
-	return cacheImageWithPolicy(ctx, cache, client, raw, standardImageURL, true)
+	return cacheImageWithPolicy(ctx, cache, client, raw, standardImageURL)
 }
+
 func standardImageURL(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && (u.Port() == "" || u.Port() == "443") && imageHostAllowed(u.Hostname())
 }
-func cacheImageWithPolicy(ctx context.Context, cache *music.DiskCache, client *http.Client, raw string, allowed func(*url.URL) bool, allowNetwork bool) ([]byte, string, error) {
+
+func cacheImageWithPolicy(ctx context.Context, cache *music.DiskCache, client *http.Client, raw string, allowed func(*url.URL) bool) ([]byte, string, error) {
 	u, e := url.Parse(raw)
 	if e != nil || !allowed(u) {
 		return nil, "", errors.New("image host denied")
@@ -33,9 +33,6 @@ func cacheImageWithPolicy(ctx context.Context, cache *music.DiskCache, client *h
 		if mime := imageContentType(b); mime != "" && int64(len(b)) <= maxImageBytes {
 			return b, mime, nil
 		}
-	}
-	if !allowNetwork {
-		return nil, "", errImageNetworkDisabled
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if e != nil {
@@ -67,6 +64,7 @@ func cacheImageWithPolicy(ctx context.Context, cache *music.DiskCache, client *h
 	_ = cache.Put(raw, 0, b)
 	return b, mime, nil
 }
+
 func imageContentType(data []byte) string {
 	mime := http.DetectContentType(data)
 	if strings.HasPrefix(mime, "image/") {
@@ -86,15 +84,25 @@ func imageContentType(data []byte) string {
 		}
 	}
 }
+
 func imageHostAllowed(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, suffix := range []string{"ytimg.com", "googleusercontent.com", "ggpht.com", "mzstatic.com"} {
+	for _, suffix := range []string{
+		"ytimg.com",
+		"googleusercontent.com",
+		"ggpht.com",
+		"mzstatic.com",
+		"resources.tidal.com",
+		"scdn.co",
+		"spotifycdn.com",
+	} {
 		if host == suffix || strings.HasSuffix(host, "."+suffix) {
 			return true
 		}
 	}
 	return false
 }
+
 func imageClient() *http.Client {
 	return &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
@@ -109,7 +117,7 @@ func imageClient() *http.Client {
 }
 
 func isImageProxyPath(path string) bool {
-	return path == "/api/image" || path == "/api/artwork/signature/image"
+	return path == "/api/image"
 }
 
 func allowedLocalOrigin(raw, reqHost string) bool {
@@ -148,9 +156,9 @@ func allowedLocalURLOrigin(u *url.URL, reqHost string) bool {
 }
 
 // allowSameOriginImageRequest authorizes native browser <img> requests to
-// /api/image and /api/artwork/signature/image while rejecting cross-site/CSRF
-// requests. Existing X-YTM-Client: desktop callers remain accepted unless
-// explicitly marked cross-site or carrying a disallowed Origin/Referer.
+// /api/image while rejecting cross-site/CSRF requests. Existing
+// X-YTM-Client: desktop callers remain accepted unless explicitly marked
+// cross-site or carrying a disallowed Origin/Referer.
 func allowSameOriginImageRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet || !isImageProxyPath(r.URL.Path) {
 		return false

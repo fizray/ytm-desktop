@@ -18,8 +18,31 @@ const (
 	tidalSearchURL  = "https://api.tidal.com/v1/search"
 	tidalEmbedToken = "vNVdglQOjFJJGG2U"
 	tidalBodyLimit  = 4 << 20
-	canvasUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+	canvasUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+var (
+	noiseTitleSuffixRe = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:official\s+)?(?:music\s+|lyric\s+|audio\s+)?(?:video|audio|mv|m/v|visualizer|lyrics?)\s*[\)\]]\s*$`)
+	featClauseRe       = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^\)\]]+[\)\]]`)
+)
+
+// cleanTrackTitle strips common YouTube noise tags like "(Official Audio)" or
+// "[Official Music Video]" so external catalog searches match accurately.
+func cleanTrackTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	for {
+		next := strings.TrimSpace(noiseTitleSuffixRe.ReplaceAllString(s, ""))
+		if next == s || next == "" {
+			break
+		}
+		s = next
+	}
+	return s
+}
+
+func stripFeaturedTag(raw string) string {
+	return strings.TrimSpace(featClauseRe.ReplaceAllString(raw, ""))
+}
 
 // TidalCanvas resolves square looping album video covers via Tidal's public
 // embed search API without requiring a user account.
@@ -46,7 +69,7 @@ func (p *TidalCanvas) Lookup(ctx context.Context, q Query) (Result, error) {
 	if q.ArtistOnly {
 		return Result{}, errors.New("tidal canvas does not support artist-only lookup")
 	}
-	title := strings.TrimSpace(q.Title)
+	title := cleanTrackTitle(q.Title)
 	artist := strings.TrimSpace(q.Artist)
 	album := strings.TrimSpace(q.Album)
 	if title == "" {
@@ -62,10 +85,27 @@ func (p *TidalCanvas) Lookup(ctx context.Context, q Query) (Result, error) {
 }
 
 func (p *TidalCanvas) searchTrack(ctx context.Context, title, artist, album string) (Result, error) {
-	query := artist + " " + title
+	queries := []string{}
 	if album != "" {
-		query = album + " " + query
+		queries = append(queries, album+" "+artist+" "+title)
 	}
+	queries = append(queries, artist+" "+title)
+
+	var lastErr error
+	for _, query := range queries {
+		res, err := p.searchTrackQuery(ctx, query, title, artist, album)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return Result{}, lastErr
+	}
+	return Result{}, errors.New("tidal canvas video cover not found")
+}
+
+func (p *TidalCanvas) searchTrackQuery(ctx context.Context, query, title, artist, album string) (Result, error) {
 	body, err := p.search(ctx, query, "TRACKS")
 	if err != nil {
 		return Result{}, err
@@ -287,8 +327,15 @@ var canvasArtistSeparators = regexp.MustCompile(`(?i)(?:\s*,\s*|\s*&\s*|\s+×\s+
 func matchCanvasTrackAndArtists(gotName string, gotArtists []string, wantName, wantArtist string) bool {
 	gn := normalizeCanvasText(gotName)
 	wn := normalizeCanvasText(wantName)
-	if gn == "" || wn == "" || gn != wn {
+	if gn == "" || wn == "" {
 		return false
+	}
+	if gn != wn {
+		gnBase := normalizeCanvasText(stripFeaturedTag(gotName))
+		wnBase := normalizeCanvasText(stripFeaturedTag(wantName))
+		if gnBase == "" || wnBase == "" || gnBase != wnBase {
+			return false
+		}
 	}
 	wanted := splitCanvasArtists(wantArtist)
 	if len(wanted) == 0 {

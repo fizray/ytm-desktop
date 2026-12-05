@@ -6,56 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
-	"ytmusic-desktop/internal/artwork"
 	"ytmusic-desktop/internal/music"
 )
-
-func TestMeteredArtworkBlocksSignatureNetworkButAllowsCachedImage(t *testing.T) {
-	b, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.URL.Path == "/signature" {
-			_, _ = w.Write([]byte(`{"signatureUrl":"` + server.URL + `/logo.png"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nfixture"))
-	}))
-	defer server.Close()
-	b.Signature.HTTP = server.Client()
-	b.Features.SignatureBaseURL = server.URL
-	b.Features.ArtworkMetered = true
-	b.Features.ArtworkDisableOnMetered = true
-	b.Artwork.Configure(artwork.Config{Metered: true, DisableOnMetered: true})
-	h := b.Handler(nil)
-	request := func(path string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", path, nil)
-		r.Header.Set("X-YTM-Client", "desktop")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w
-	}
-	if w := request("/api/artwork?artist=Fixture"); w.Code != 200 || !strings.Contains(w.Body.String(), "metered-disabled") || calls != 0 {
-		t.Fatalf("metered lookup reached signature service: %d calls=%d %s", w.Code, calls, w.Body.String())
-	}
-	path := "/api/artwork/signature/image?url=" + url.QueryEscape(server.URL+"/logo.png")
-	if w := request(path); w.Code != 403 || calls != 0 {
-		t.Fatalf("metered image miss reached network: %d calls=%d", w.Code, calls)
-	}
-	if err = b.ImageCache.Put(server.URL+"/logo.png", 0, []byte("\x89PNG\r\n\x1a\nfixture")); err != nil {
-		t.Fatal(err)
-	}
-	if w := request(path); w.Code != 200 || calls != 0 {
-		t.Fatalf("cached image unavailable: %d calls=%d", w.Code, calls)
-	}
-}
 
 func TestSVGImageMIMEAndCorruptCacheFallback(t *testing.T) {
 	root := t.TempDir()
@@ -73,7 +26,7 @@ func TestSVGImageMIMEAndCorruptCacheFallback(t *testing.T) {
 	defer server.Close()
 	base, _ := url.Parse(server.URL)
 	allowed := func(u *url.URL) bool { return u.Scheme == "https" && u.Host == base.Host }
-	raw := server.URL + "/signature.svg"
+	raw := server.URL + "/logo.svg"
 	for i := 0; i < 2; i++ {
 		if i == 1 {
 			cache, err = music.NewDiskCache(root, 1<<20)
@@ -81,7 +34,7 @@ func TestSVGImageMIMEAndCorruptCacheFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		data, mime, err := cacheImageWithPolicy(context.Background(), cache, server.Client(), raw, allowed, true)
+		data, mime, err := cacheImageWithPolicy(context.Background(), cache, server.Client(), raw, allowed)
 		if err != nil || mime != "image/svg+xml" || !bytes.Equal(data, svg) {
 			t.Fatalf("SVG fetch/cache changed type or body: %q %v", mime, err)
 		}
@@ -92,62 +45,22 @@ func TestSVGImageMIMEAndCorruptCacheFallback(t *testing.T) {
 	if err = cache.Put(raw, 0, []byte("corrupt image cache")); err != nil {
 		t.Fatal(err)
 	}
-	data, mime, err := cacheImageWithPolicy(context.Background(), cache, server.Client(), raw, allowed, true)
+	data, mime, err := cacheImageWithPolicy(context.Background(), cache, server.Client(), raw, allowed)
 	if err != nil || mime != "image/svg+xml" || !bytes.Equal(data, svg) || calls != 2 {
 		t.Fatalf("corrupt cache did not fetch source: %q calls=%d %v", mime, calls, err)
 	}
 }
 
-func TestSignatureImageProxyUsesConfiguredOriginAndCaches(t *testing.T) {
-	b, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := []byte("\x89PNG\r\n\x1a\nfixture")
-	calls := 0
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.URL.Path == "/redirect" {
-			http.Redirect(w, r, "https://attacker.invalid/image.png", 302)
-			return
-		}
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(data)
-	}))
-	defer server.Close()
-	b.Features.SignatureBaseURL = server.URL
-	b.Signature.HTTP = server.Client()
-	h := b.Handler(nil)
-	request := func(raw string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", "/api/artwork/signature/image?url="+url.QueryEscape(raw), nil)
-		r.Header.Set("X-YTM-Client", "desktop")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w
-	}
-	for i := 0; i < 2; i++ {
-		w := request(server.URL + "/logo.png")
-		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), data) {
-			t.Fatal(w.Code, w.Body.String())
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("image cache not reused: %d", calls)
-	}
-	if w := request("https://attacker.invalid/image.png"); w.Code != 400 {
-		t.Fatal("accepted unrelated origin")
-	}
-	if w := request(server.URL + "/redirect"); w.Code != 400 {
-		t.Fatal("redirect escaped configured origin")
-	}
-	b.Features.SignatureBaseURL = ""
-	if w := request(server.URL + "/logo.png"); w.Code != 503 {
-		t.Fatal("disconnected service retained access to cached image")
-	}
-}
-
-func TestImageCacheHostAllowlistAndDiskReuse(t *testing.T) {
-	for _, host := range []string{"i.ytimg.com", "lh3.googleusercontent.com", "yt3.ggpht.com", "is1-ssl.mzstatic.com"} {
+func TestImageCacheHostAllowlistAndDistinctSizeKeys(t *testing.T) {
+	for _, host := range []string{
+		"i.ytimg.com",
+		"lh3.googleusercontent.com",
+		"yt3.ggpht.com",
+		"is1-ssl.mzstatic.com",
+		"resources.tidal.com",
+		"i.scdn.co",
+		"image-cdn-ak.spotifycdn.com",
+	} {
 		if !imageHostAllowed(host) {
 			t.Fatalf("denied %s", host)
 		}
@@ -161,13 +74,18 @@ func TestImageCacheHostAllowlistAndDiskReuse(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	data := []byte("image bytes")
-	if e = c.Put("https://i.ytimg.com/a", 0, data); e != nil {
+	lowResURL := "https://lh3.googleusercontent.com/art=w120-h120-l90-rj"
+	highResURL := "https://lh3.googleusercontent.com/art=w1200-h1200-l90-rj"
+	if e = c.Put(lowResURL, 0, []byte("low")); e != nil {
 		t.Fatal(e)
 	}
-	got, ok := c.GetAny("https://i.ytimg.com/a", 0, -1)
-	if !ok || string(got) != string(data) {
-		t.Fatal("disk image cache miss")
+	if e = c.Put(highResURL, 0, []byte("high")); e != nil {
+		t.Fatal(e)
+	}
+	gotLow, ok1 := c.GetAny(lowResURL, 0, -1)
+	gotHigh, ok2 := c.GetAny(highResURL, 0, -1)
+	if !ok1 || !ok2 || string(gotLow) != "low" || string(gotHigh) != "high" {
+		t.Fatalf("distinct size keys collided: low=%q(%v) high=%q(%v)", gotLow, ok1, gotHigh, ok2)
 	}
 }
 
@@ -187,7 +105,7 @@ func TestImageRedirectRechecksAllowlist(t *testing.T) {
 	}
 }
 
-func TestNativeSameOriginImageAndSignatureRequests(t *testing.T) {
+func TestNativeSameOriginImageRequests(t *testing.T) {
 	b, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -198,17 +116,8 @@ func TestNativeSameOriginImageAndSignatureRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sigServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(pngData)
-	}))
-	defer sigServer.Close()
-	b.Features.SignatureBaseURL = sigServer.URL
-	b.Signature.HTTP = sigServer.Client()
-
 	h := b.Handler(nil)
 	imgPath := "/api/image?url=" + url.QueryEscape(imgURL)
-	sigPath := "/api/artwork/signature/image?url=" + url.QueryEscape(sigServer.URL+"/logo.png")
 
 	allowedCases := []struct {
 		name    string
@@ -258,18 +167,6 @@ func TestNativeSameOriginImageAndSignatureRequests(t *testing.T) {
 			host:    "127.0.0.1:34115",
 			headers: map[string]string{"X-YTM-Client": "desktop"},
 			wantCC:  "private, max-age=86400",
-		},
-		{
-			name:    "same-origin sec-fetch-site on /api/artwork/signature/image",
-			path:    sigPath,
-			host:    "wails.localhost",
-			headers: map[string]string{"Sec-Fetch-Site": "same-origin"},
-		},
-		{
-			name:    "wails referer on /api/artwork/signature/image",
-			path:    sigPath,
-			host:    "wails.localhost",
-			headers: map[string]string{"Referer": "https://wails.localhost/now-playing"},
 		},
 	}
 
@@ -358,13 +255,6 @@ func TestNativeSameOriginImageAndSignatureRequests(t *testing.T) {
 			path:    imgPath,
 			host:    "127.0.0.1:34115",
 			headers: map[string]string{},
-			want:    http.StatusForbidden,
-		},
-		{
-			name:    "cross-site sec-fetch-site on /api/artwork/signature/image",
-			path:    sigPath,
-			host:    "127.0.0.1:34115",
-			headers: map[string]string{"Sec-Fetch-Site": "cross-site"},
 			want:    http.StatusForbidden,
 		},
 		{

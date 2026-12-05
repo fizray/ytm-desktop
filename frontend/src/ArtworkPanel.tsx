@@ -2,29 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
 import { resolveImageSrc } from "./components/Cover";
-import { Badge, Button, PasswordInput, Select, Switch, TextInput } from "./ui";
-import type { ArtworkResult, Features, Item, MeteredMode } from "./types";
+import { Badge, Button, PasswordInput, Select, Switch } from "./ui";
+import type { ArtworkResult, Features, Item } from "./types";
 
 type Lookup = {
   result?: ArtworkResult;
   statuses: Array<{ provider: string; state: string; error?: string }>;
   fallbackThumbnail?: string;
-  meteredMode?: MeteredMode;
-  autoMetered?: boolean;
-  effectiveMetered?: boolean;
+};
+
+type SpotifyStatusResponse = {
+  connected: boolean;
+  expired?: boolean;
+  lastError?: string;
 };
 
 type ArtworkPrefsResponse = {
   providers?: string[];
   disabled?: Record<string, boolean>;
-  disableOnMetered?: boolean;
-  metered?: boolean;
-  meteredMode?: MeteredMode;
-  autoMetered?: boolean;
-  effectiveMetered?: boolean;
-  appleMusic?: { configured: boolean; storefront: string };
-  spotify?: { connected: boolean; lastError?: string };
-  signature?: { configured: boolean; baseUrl: string };
+  appleMusic?: { storefront: string };
+  spotify?: SpotifyStatusResponse;
   genreEnabled?: boolean;
 };
 
@@ -35,80 +32,73 @@ type Props = {
   onArtwork: (value: ArtworkResult | null) => void;
 };
 
+const VALID_PROVIDERS = new Set(["apple", "tidal", "spotify"]);
+const DEFAULT_PROVIDERS = ["apple", "tidal", "spotify"];
+
 const PROVIDER_LABELS: Record<string, string> = {
-  tidal: "tidal (Primary Canvas)",
-  apple: "apple (Apple Music)",
-  "apple-music": "apple-music",
-  itunes: "itunes",
-  community: "community",
-  spotify: "spotify (Optional Canvas)",
+  apple: "Apple Music (Animated Artwork)",
+  tidal: "Tidal (Video Covers)",
+  spotify: "Spotify Canvas (Optional)",
 };
+
+function sanitizeProviderList(raw?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of raw || []) {
+    const normalized = id === "apple-music" ? "apple" : id;
+    if (VALID_PROVIDERS.has(normalized) && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out.length ? out : DEFAULT_PROVIDERS;
+}
 
 export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
   const [artworkRevision, setArtworkRevision] = useState(0);
-  const [autoMetered, setAutoMetered] = useState(false);
   const [lookup, setLookup] = useState<Lookup | null>(null);
-  const [configured, setConfigured] = useState<{
-    apple: boolean;
-    spotify: boolean;
-    spotifyError: string;
-    signature: boolean;
-    signatureUrl: string;
+  const [spotifyState, setSpotifyState] = useState<{
+    connected: boolean;
+    expired: boolean;
+    lastError: string;
+    busy: boolean;
   }>({
-    apple: false,
-    spotify: false,
-    spotifyError: "",
-    signature: false,
-    signatureUrl: "",
+    connected: false,
+    expired: false,
+    lastError: "",
+    busy: false,
   });
-  const [developerToken, setDeveloperToken] = useState("");
   const [spotifySession, setSpotifySession] = useState("");
-  const [signatureBaseUrl, setSignatureBaseUrl] = useState("");
-  const [signatureKey, setSignatureKey] = useState("");
   const [message, setMessage] = useState("");
+  const [motionSrc, setMotionSrc] = useState("");
   const motionRef = useRef<HTMLVideoElement | null>(null);
 
-  const meteredMode: MeteredMode =
-    features.artworkMeteredMode ||
-    (features.artworkMetered ? "metered" : "auto");
-  const effectiveMetered =
-    meteredMode === "metered"
-      ? true
-      : meteredMode === "unmetered"
-        ? false
-        : features.artworkMetered || autoMetered;
-  const meteredBlocked = effectiveMetered && features.artworkDisableOnMetered;
+  const activeProviders = sanitizeProviderList(features.artworkProviders);
 
   useEffect(() => {
     const c = new AbortController();
     api<ArtworkPrefsResponse>("artwork/preferences", undefined, undefined, c.signal)
       .then((v) => {
         if (c.signal.aborted) return;
-        setAutoMetered(Boolean(v.autoMetered));
-        setConfigured((prev) => ({
-          ...prev,
-          apple: v.appleMusic?.configured || false,
-          spotify: v.spotify?.connected ?? prev.spotify,
-          spotifyError: v.spotify?.lastError ?? prev.spotifyError,
-          signature: v.signature?.configured || false,
-          signatureUrl: v.signature?.baseUrl || "",
-        }));
-        setSignatureBaseUrl(v.signature?.baseUrl || "");
+        if (v.spotify) {
+          setSpotifyState((prev) => ({
+            ...prev,
+            connected: Boolean(v.spotify?.connected),
+            expired: Boolean(v.spotify?.expired),
+            lastError: v.spotify?.lastError || "",
+          }));
+        }
       })
       .catch(() => {});
 
-    api<{ connected: boolean; lastError?: string }>(
-      "artwork/spotify",
-      undefined,
-      undefined,
-      c.signal,
-    )
+    api<SpotifyStatusResponse>("artwork/spotify", undefined, undefined, c.signal)
       .then((v) => {
         if (c.signal.aborted) return;
-        setConfigured((prev) => ({
+        setSpotifyState((prev) => ({
           ...prev,
-          spotify: Boolean(v.connected),
-          spotifyError: v.lastError || "",
+          connected: Boolean(v.connected),
+          expired: Boolean(v.expired),
+          lastError: v.lastError || "",
         }));
       })
       .catch(() => {});
@@ -119,14 +109,6 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
   useEffect(() => {
     if (!item) {
       setLookup(null);
-      onArtwork(null);
-      return;
-    }
-    if (meteredBlocked) {
-      setLookup({
-        statuses: [{ provider: "artwork", state: "metered-disabled" }],
-        fallbackThumbnail: item.thumbnail,
-      });
       onArtwork(null);
       return;
     }
@@ -145,9 +127,21 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
     api<Lookup>(`artwork?${q}`, undefined, undefined, c.signal)
       .then((v) => {
         if (c.signal.aborted) return;
-        if (typeof v.autoMetered === "boolean") setAutoMetered(v.autoMetered);
         setLookup(v);
         onArtwork(v.result || null);
+        if (v.statuses?.some((s) => s.provider === "spotify" && s.state === "failed")) {
+          void api<SpotifyStatusResponse>("artwork/spotify", undefined, undefined, c.signal)
+            .then((st) => {
+              if (c.signal.aborted) return;
+              setSpotifyState((prev) => ({
+                ...prev,
+                connected: Boolean(st.connected),
+                expired: Boolean(st.expired),
+                lastError: st.lastError || "",
+              }));
+            })
+            .catch(() => {});
+        }
       })
       .catch((e) => {
         if (!c.signal.aborted) {
@@ -165,9 +159,12 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
     item?.duration,
     item?.thumbnail,
     item?.kind,
-    meteredBlocked,
     artworkRevision,
   ]);
+
+  useEffect(() => {
+    setMotionSrc(lookup?.result?.motionUrl || "");
+  }, [lookup?.result?.motionUrl]);
 
   // Pause motion canvas preview when document is hidden
   useEffect(() => {
@@ -181,112 +178,114 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
   }, []);
 
   function saveOrder(next: Features) {
-    update(next);
-    const mode: MeteredMode =
-      next.artworkMeteredMode || (next.artworkMetered ? "metered" : "auto");
+    const providers = sanitizeProviderList(next.artworkProviders);
+    const cleanedDisabled: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(next.artworkDisabled || {})) {
+      const normalized = k === "apple-music" ? "apple" : k;
+      if (VALID_PROVIDERS.has(normalized) && v) {
+        cleanedDisabled[normalized] = true;
+      }
+    }
+    const normalizedFeatures: Features = {
+      ...next,
+      artworkProviders: providers,
+      artworkDisabled: cleanedDisabled,
+    };
+    update(normalizedFeatures);
     void api<ArtworkPrefsResponse>(
       "artwork/preferences",
       {
-        providers: next.artworkProviders,
-        disabled: next.artworkDisabled,
-        disableOnMetered: next.artworkDisableOnMetered,
-        metered: next.artworkMetered,
-        meteredMode: mode,
-        storefront: next.appleMusicStorefront,
-        genreEnabled: next.genreEnabled,
+        providers,
+        disabled: cleanedDisabled,
+        storefront: normalizedFeatures.appleMusicStorefront || "us",
+        genreEnabled: normalizedFeatures.genreEnabled,
       },
       "PUT",
     )
-      .then((res) => {
-        if (typeof res?.autoMetered === "boolean") setAutoMetered(res.autoMetered);
+      .then(() => {
         setArtworkRevision((v) => v + 1);
       })
       .catch((e) => setMessage(e instanceof Error ? e.message : "Save failed"));
   }
 
-  async function configureApple() {
-    try {
-      await api(
-        "artwork/apple-music",
-        { developerToken, storefront: features.appleMusicStorefront || "us" },
-        "PUT",
-      );
-      setDeveloperToken("");
-      setConfigured((v) => ({ ...v, apple: true }));
-      setMessage("Apple Music API configured");
-      setArtworkRevision((v) => v + 1);
-    } catch (e) {
-      setDeveloperToken("");
-      setMessage(e instanceof Error ? e.message : "Configuration failed");
-    }
-  }
-
   async function connectSpotify() {
+    const value = spotifySession.trim();
+    if (!value) return;
+    setSpotifyState((prev) => ({ ...prev, busy: true, lastError: "" }));
+    setMessage("");
     try {
-      const res = await api<{ connected: boolean; lastError?: string }>(
+      const res = await api<SpotifyStatusResponse>(
         "artwork/spotify",
-        { spDc: spotifySession.trim() },
+        { spDc: value },
         "PUT",
       );
       setSpotifySession("");
-      setConfigured((v) => ({
-        ...v,
-        spotify: Boolean(res?.connected ?? true),
-        spotifyError: res?.lastError || "",
-      }));
+      setSpotifyState({
+        connected: Boolean(res?.connected),
+        expired: Boolean(res?.expired),
+        lastError: res?.lastError || "",
+        busy: false,
+      });
+      // Automatically enable Spotify in the provider list when connected.
+      if (features.artworkDisabled?.spotify) {
+        const nextDisabled = { ...features.artworkDisabled };
+        delete nextDisabled.spotify;
+        update({ ...features, artworkProviders: activeProviders, artworkDisabled: nextDisabled });
+      }
       setMessage("Spotify Canvas connected");
       setArtworkRevision((v) => v + 1);
     } catch (e) {
       setSpotifySession("");
-      setMessage(e instanceof Error ? e.message : "Spotify Canvas connection failed");
+      const errText =
+        e instanceof Error ? e.message : "Spotify Canvas connection failed";
+      setSpotifyState({
+        connected: false,
+        expired: /expired|invalid|unauthorized/i.test(errText),
+        lastError: errText,
+        busy: false,
+      });
     }
   }
 
   async function disconnectSpotify() {
+    setSpotifyState((prev) => ({ ...prev, busy: true }));
     try {
       await api("artwork/spotify", undefined, "DELETE");
       setSpotifySession("");
-      setConfigured((v) => ({ ...v, spotify: false, spotifyError: "" }));
+      setSpotifyState({
+        connected: false,
+        expired: false,
+        lastError: "",
+        busy: false,
+      });
       setMessage("Spotify Canvas disconnected");
       setArtworkRevision((v) => v + 1);
     } catch (e) {
+      setSpotifyState((prev) => ({ ...prev, busy: false }));
       setMessage(e instanceof Error ? e.message : "Disconnect failed");
     }
   }
 
-  async function configureSignature() {
-    try {
-      await api(
-        "artwork/signature",
-        {
-          baseUrl: signatureBaseUrl,
-          ...(signatureKey ? { apiKey: signatureKey } : {}),
-        },
-        "PUT",
-      );
-      setSignatureKey("");
-      setConfigured((v) => ({
-        ...v,
-        signature: true,
-        signatureUrl: signatureBaseUrl,
-      }));
-      setMessage("Signature service configured");
-      setArtworkRevision((v) => v + 1);
-    } catch (e) {
-      setSignatureKey("");
-      setMessage(e instanceof Error ? e.message : "Configuration failed");
-    }
-  }
+  const spotifyBadgeTone = spotifyState.connected
+    ? "success"
+    : spotifyState.expired
+      ? "warning"
+      : "neutral";
+  const spotifyBadgeLabel = spotifyState.connected
+    ? t(features.language, "connected")
+    : spotifyState.expired
+      ? features.language === "en"
+        ? "Session expired"
+        : "Sesi kedaluwarsa"
+      : t(features.language, "disconnected");
 
   return (
     <div className="artwork-settings ui-stack-md">
-      <p className="ui-muted-note">
-        {t(features.language, "artistMatch")} {t(features.language, "meteredManual")}
-      </p>
+      <p className="ui-muted-note">{t(features.language, "artistMatch")}</p>
 
       <div className="ui-stack-xs">
         <strong className="ui-subheading">{t(features.language, "providerOrder")}</strong>
-        {features.artworkProviders.map((id, index) => (
+        {activeProviders.map((id, index) => (
           <div key={id} className="ui-row-between ui-list-row">
             <span className="ui-text-sm">{PROVIDER_LABELS[id] || id}</span>
             <div className="ui-row-xs">
@@ -294,7 +293,7 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
                 size="xs"
                 disabled={!index}
                 onClick={() => {
-                  const v = [...features.artworkProviders];
+                  const v = [...activeProviders];
                   [v[index - 1], v[index]] = [v[index], v[index - 1]];
                   saveOrder({ ...features, artworkProviders: v });
                 }}
@@ -303,9 +302,9 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
               </Button>
               <Button
                 size="xs"
-                disabled={index === features.artworkProviders.length - 1}
+                disabled={index === activeProviders.length - 1}
                 onClick={() => {
-                  const v = [...features.artworkProviders];
+                  const v = [...activeProviders];
                   [v[index + 1], v[index]] = [v[index], v[index + 1]];
                   saveOrder({ ...features, artworkProviders: v });
                 }}
@@ -315,10 +314,11 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
               <Switch
                 size="sm"
                 aria-label={`${id} enabled`}
-                checked={!features.artworkDisabled[id]}
+                checked={!features.artworkDisabled?.[id]}
                 onChange={(checked) =>
                   saveOrder({
                     ...features,
+                    artworkProviders: activeProviders,
                     artworkDisabled: {
                       ...features.artworkDisabled,
                       [id]: !checked,
@@ -332,56 +332,37 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
       </div>
 
       <div className="ui-subpanel ui-stack-sm">
-        <div className="ui-row-between">
-          <strong className="ui-subheading">{t(features.language, "meteredMode")}</strong>
-          <Badge tone={autoMetered ? "warning" : "neutral"}>
-            {autoMetered
-              ? t(features.language, "autoMeteredActive")
-              : t(features.language, "autoMeteredInactive")}
-          </Badge>
-        </div>
         <Select
-          aria-label={t(features.language, "meteredMode")}
-          value={meteredMode}
-          data={[
-            { value: "auto", label: t(features.language, "meteredAuto") },
-            { value: "metered", label: t(features.language, "meteredForce") },
-            { value: "unmetered", label: t(features.language, "meteredUnmetered") },
-          ]}
-          onChange={(value) => {
-            if (!value) return;
-            const nextMode = value as MeteredMode;
+          label={t(features.language, "storefront")}
+          value={features.appleMusicStorefront || "us"}
+          data={["us", "gb", "id", "jp", "au", "ca", "de", "fr"].map((v) => ({
+            value: v,
+            label: v.toUpperCase(),
+          }))}
+          onChange={(v) =>
+            v &&
             saveOrder({
               ...features,
-              artworkMeteredMode: nextMode,
-              artworkMetered: nextMode === "metered",
-            });
-          }}
-        />
-        <Switch
-          label={t(features.language, "disableMetered")}
-          checked={features.artworkDisableOnMetered}
-          onChange={(checked) =>
-            saveOrder({ ...features, artworkDisableOnMetered: checked })
-          }
-          size="sm"
-        />
-        <Switch
-          label={t(features.language, "metered")}
-          checked={features.artworkMetered}
-          onChange={(checked) =>
-            saveOrder({
-              ...features,
-              artworkMetered: checked,
-              artworkMeteredMode: checked ? "metered" : "unmetered",
+              artworkProviders: activeProviders,
+              appleMusicStorefront: v,
             })
           }
-          size="sm"
         />
+        <p className="ui-muted-note">
+          {features.language === "en"
+            ? "Apple Music animated artwork and artist headers work automatically using Apple's public web catalog — no developer token or account required."
+            : "Artwork animasi dan header artis Apple Music bekerja otomatis melalui katalog publik Apple — tanpa token developer atau akun."}
+        </p>
         <Switch
           label={t(features.language, "genres")}
           checked={features.genreEnabled}
-          onChange={(checked) => saveOrder({ ...features, genreEnabled: checked })}
+          onChange={(checked) =>
+            saveOrder({
+              ...features,
+              artworkProviders: activeProviders,
+              genreEnabled: checked,
+            })
+          }
           size="sm"
         />
       </div>
@@ -389,11 +370,7 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
       <div className="ui-subpanel ui-stack-sm">
         <div className="ui-row-between">
           <strong className="ui-subheading">{t(features.language, "spotifyCanvas")}</strong>
-          <Badge tone={configured.spotify ? "success" : "neutral"}>
-            {configured.spotify
-              ? t(features.language, "connected")
-              : t(features.language, "disconnected")}
-          </Badge>
+          <Badge tone={spotifyBadgeTone}>{spotifyBadgeLabel}</Badge>
         </div>
         <p className="ui-muted-note">{t(features.language, "spotifyCanvasNote")}</p>
         <PasswordInput
@@ -406,7 +383,7 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
           <Button
             size="xs"
             variant="primary"
-            disabled={!spotifySession.trim()}
+            disabled={!spotifySession.trim() || spotifyState.busy}
             onClick={() => void connectSpotify()}
           >
             {t(features.language, "spotifyConnect")}
@@ -414,101 +391,17 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
           <Button
             size="xs"
             variant="danger"
-            disabled={!configured.spotify}
+            disabled={(!spotifyState.connected && !spotifyState.expired) || spotifyState.busy}
             onClick={() => void disconnectSpotify()}
           >
             {t(features.language, "spotifyDisconnect")}
           </Button>
         </div>
-        {configured.spotifyError && (
+        {spotifyState.lastError && (
           <p className="ui-error-text" role="status">
-            {configured.spotifyError}
+            {spotifyState.lastError}
           </p>
         )}
-      </div>
-
-      <div className="ui-subpanel ui-stack-sm">
-        <Select
-          label={t(features.language, "storefront")}
-          value={features.appleMusicStorefront || "us"}
-          data={["us", "gb", "id", "jp", "au", "ca", "de", "fr"].map((v) => ({
-            value: v,
-            label: v.toUpperCase(),
-          }))}
-          onChange={(v) => v && saveOrder({ ...features, appleMusicStorefront: v })}
-        />
-        <div className="ui-row-between">
-          <span className="ui-text-sm">Apple Music API</span>
-          <Badge tone={configured.apple ? "success" : "neutral"}>
-            {configured.apple
-              ? t(features.language, "connected")
-              : t(features.language, "disconnected")}
-          </Badge>
-        </div>
-        <PasswordInput
-          label="Apple Music developer token"
-          value={developerToken}
-          onChange={(e) => setDeveloperToken(e.currentTarget.value)}
-          autoComplete="new-password"
-        />
-        <Button
-          size="xs"
-          disabled={!developerToken.trim()}
-          onClick={() => void configureApple()}
-        >
-          {t(features.language, "save")}
-        </Button>
-      </div>
-
-      <div className="ui-subpanel ui-stack-sm">
-        <div className="ui-row-between">
-          <strong className="ui-subheading">{t(features.language, "signature")}</strong>
-          <Badge tone={configured.signature ? "success" : "neutral"}>
-            {configured.signature
-              ? t(features.language, "connected")
-              : t(features.language, "disconnected")}
-          </Badge>
-        </div>
-        <TextInput
-          label={t(features.language, "endpoint")}
-          value={signatureBaseUrl}
-          onChange={(e) => setSignatureBaseUrl(e.currentTarget.value)}
-        />
-        <PasswordInput
-          label={t(features.language, "apiKey")}
-          value={signatureKey}
-          onChange={(e) => setSignatureKey(e.currentTarget.value)}
-          autoComplete="new-password"
-        />
-        <div className="ui-row-wrap">
-          <Button
-            size="xs"
-            disabled={!signatureBaseUrl.trim()}
-            onClick={() => void configureSignature()}
-          >
-            {t(features.language, "save")}
-          </Button>
-          <Button
-            size="xs"
-            variant="light"
-            disabled={!configured.signature}
-            onClick={() =>
-              void api("artwork/signature", undefined, "DELETE")
-                .then(() => {
-                  setConfigured((v) => ({
-                    ...v,
-                    signature: false,
-                    signatureUrl: "",
-                  }));
-                  setSignatureKey("");
-                  setArtworkRevision((v) => v + 1);
-                })
-                .catch((e) => setMessage(String(e)))
-            }
-          >
-            {t(features.language, "clear")}
-          </Button>
-        </div>
       </div>
 
       {message && (
@@ -532,12 +425,13 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
                 src={
                   lookup.result?.albumArtworkUrl || lookup.fallbackThumbnail || ""
                 }
+                size={240}
                 alt={t(features.language, "artworkStatus")}
               />
             )}
             <div className="ui-stack-xs">
               <strong>
-                {lookup.result?.albumArtworkUrl
+                {lookup.result?.motionUrl || lookup.result?.albumArtworkUrl
                   ? t(features.language, "matchedArtwork")
                   : t(features.language, "fallback")}
               </strong>
@@ -560,6 +454,7 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
             <ArtworkImage
               className="artwork-artist-image"
               src={lookup.result.artistArtworkUrl}
+              size={600}
               alt={t(features.language, "artistPhoto")}
             />
           )}
@@ -567,26 +462,25 @@ export function ArtworkPanel({ item, features, update, onArtwork }: Props) {
             <ArtworkImage
               className="artwork-artist-logo"
               src={lookup.result.artistLogoUrl}
+              size={400}
               alt={t(features.language, "artistLogo")}
             />
           )}
-          {!meteredBlocked && lookup.result?.signatureUrl && (
-            <ArtworkImage
-              className="artwork-artist-logo"
-              src={lookup.result.signatureUrl}
-              signature
-              alt={t(features.language, "signature")}
-            />
-          )}
-          {!meteredBlocked && lookup.result?.motionUrl ? (
+          {motionSrc ? (
             <video
               ref={motionRef}
               className="artwork-motion"
-              src={lookup.result.motionUrl}
+              src={motionSrc}
               controls
               muted
               loop
               playsInline
+              onError={() => {
+                const fallback = lookup.result?.motionFallbackUrl;
+                if (fallback && motionSrc !== fallback) {
+                  setMotionSrc(fallback);
+                }
+              }}
             />
           ) : (
             <p className="ui-muted-note">
@@ -611,14 +505,14 @@ function ArtworkImage({
   src,
   alt,
   className,
-  signature = false,
+  size,
 }: {
   src: string;
   alt: string;
   className: string;
-  signature?: boolean;
+  size?: number;
 }) {
-  const resolved = resolveImageSrc(src, signature);
+  const resolved = resolveImageSrc(src, size);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

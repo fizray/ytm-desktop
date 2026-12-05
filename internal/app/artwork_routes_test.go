@@ -4,51 +4,35 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"ytmusic-desktop/internal/artwork"
 )
 
-func TestSignatureConfigurationPreservesOmittedKey(t *testing.T) {
+func TestDefaultArtworkProvidersRemovedRoutesAndSpotifyVerification(t *testing.T) {
 	b, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = b.Store.SaveSecret("artwork-signature", "fixture-key"); err != nil {
-		t.Fatal(err)
-	}
-	b.Features.SignatureBaseURL = "https://old.example"
-	h := b.Handler(nil)
-	request := func(body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("PUT", "/api/artwork/signature", strings.NewReader(body))
-		r.Header.Set("X-YTM-Client", "desktop")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w
-	}
-	if w := request(`{"baseUrl":"https://new.example"}`); w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	var key string
-	if err = b.Store.LoadSecret("artwork-signature", &key); err != nil || key != "fixture-key" {
-		t.Fatal("editing endpoint erased omitted key", err)
-	}
-	if b.featureSnapshot().SignatureBaseURL != "https://new.example" {
-		t.Fatal("endpoint was not updated")
-	}
-	if w := request(`{"baseUrl":"https://new.example","apiKey":""}`); w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	if err = b.Store.LoadSecret("artwork-signature", &key); err != nil || key != "" {
-		t.Fatal("explicit empty key did not clear credential", err)
-	}
-}
+	spServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/token" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Cookie") == "sp_dc=AQB_super_secret_spotify_cookie_value" {
+			_, _ = w.Write([]byte(`{"accessToken":"live_tok","accessTokenExpirationTimestampMs":4102444800000,"isAnonymous":false,"clientId":"cid-1"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer spServer.Close()
 
-func TestDefaultArtworkProvidersAndSpotifyRoutesNeverEchoSecrets(t *testing.T) {
-	b, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sp := b.SpotifyCanvas()
+	sp.HTTP = spServer.Client()
+	sp.TokenURL = spServer.URL + "/api/token"
+	sp.AllowLocalHTTP = true
+
 	h := b.Handler(nil)
 	req := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -58,26 +42,47 @@ func TestDefaultArtworkProvidersAndSpotifyRoutesNeverEchoSecrets(t *testing.T) {
 		return w
 	}
 
-	// Default preferences expose Tidal primary + Spotify disabled by default + auto meteredMode.
+	// Default preferences expose Apple Music, Tidal, and optional Spotify (no iTunes/Community/Signature/Metered).
 	w := req("GET", "/api/artwork/preferences", "")
 	if w.Code != 200 {
 		t.Fatalf("GET preferences failed: %d %s", w.Code, w.Body.String())
 	}
+	if strings.Contains(w.Body.String(), "signature") || strings.Contains(w.Body.String(), "metered") || strings.Contains(w.Body.String(), "itunes") || strings.Contains(w.Body.String(), "community") {
+		t.Fatalf("removed fields leaked in artwork preferences: %s", w.Body.String())
+	}
 	var prefs struct {
-		Providers   []string        `json:"providers"`
-		Disabled    map[string]bool `json:"disabled"`
-		MeteredMode string          `json:"meteredMode"`
-		AutoMetered bool            `json:"autoMetered"`
-		Spotify     struct {
+		Providers []string        `json:"providers"`
+		Disabled  map[string]bool `json:"disabled"`
+		Spotify   struct {
 			Connected bool   `json:"connected"`
+			Expired   bool   `json:"expired"`
 			LastError string `json:"lastError"`
 		} `json:"spotify"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &prefs); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(prefs.Providers, ",") != "tidal,apple,community,spotify" || !prefs.Disabled["spotify"] || prefs.MeteredMode != "auto" || prefs.Spotify.Connected {
+	if strings.Join(prefs.Providers, ",") != "apple,tidal,spotify" || !prefs.Disabled["spotify"] || prefs.Spotify.Connected {
 		t.Fatalf("unexpected default artwork preferences: %+v", prefs)
+	}
+
+	// Removed routes for Signature policy and Apple Music developer token must not exist.
+	for _, tc := range []struct{ method, path string }{
+		{"PUT", "/api/artwork/signature"},
+		{"DELETE", "/api/artwork/signature"},
+		{"GET", "/api/artwork/signature/image"},
+		{"PUT", "/api/artwork/apple-music"},
+		{"DELETE", "/api/artwork/apple-music"},
+	} {
+		w = req(tc.method, tc.path, `{}`)
+		if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("removed route %s %s still returned %d: %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+
+	// Reject removed provider IDs on PUT /api/artwork/preferences.
+	if w = req("PUT", "/api/artwork/preferences", `{"providers":["itunes","community"],"disabled":{},"storefront":"us"}`); w.Code != 400 {
+		t.Fatalf("accepted removed providers: %d %s", w.Code, w.Body.String())
 	}
 
 	// Initial Spotify status is disconnected.
@@ -86,15 +91,21 @@ func TestDefaultArtworkProvidersAndSpotifyRoutesNeverEchoSecrets(t *testing.T) {
 		t.Fatalf("GET /api/artwork/spotify = %d %s", w.Code, w.Body.String())
 	}
 
-	// Reject malformed / header-injecting Spotify cookie.
+	// Reject malformed or expired Spotify cookie without saving it as connected.
 	if w = req("PUT", "/api/artwork/spotify", `{"spDc":"bad\r\ncookie"}`); w.Code != 400 {
 		t.Fatalf("accepted invalid spDc: %d %s", w.Code, w.Body.String())
 	}
 	if w = req("PUT", "/api/artwork/spotify", `{}`); w.Code != 400 {
 		t.Fatalf("accepted empty spotify payload: %d %s", w.Code, w.Body.String())
 	}
+	if w = req("PUT", "/api/artwork/spotify", `{"spDc":"AQB_expired_invalid_cookie_1234"}`); w.Code != 400 {
+		t.Fatalf("accepted expired spotify cookie: %d %s", w.Code, w.Body.String())
+	}
+	if sp.Connected() {
+		t.Fatal("expired cookie left SpotifyCanvas connected")
+	}
 
-	// Connect Spotify Canvas securely and verify secret is stored and never echoed.
+	// Connect valid Spotify Canvas session, verify secret persistence, auto-enable, and no secret echo.
 	secretCookie := "AQB_super_secret_spotify_cookie_value"
 	w = req("PUT", "/api/artwork/spotify", `{"spDc":"`+secretCookie+`"}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"connected":true`) || strings.Contains(w.Body.String(), secretCookie) {
@@ -104,8 +115,10 @@ func TestDefaultArtworkProvidersAndSpotifyRoutesNeverEchoSecrets(t *testing.T) {
 	if err := b.Store.LoadSecret("spotify-canvas", &stored); err != nil || stored.SpDC != secretCookie {
 		t.Fatalf("spotify-canvas secret not persisted: %+v %v", stored, err)
 	}
+	if b.featureSnapshot().ArtworkDisabled["spotify"] {
+		t.Fatal("connecting Spotify Canvas did not auto-enable spotify provider")
+	}
 
-	// Status & preferences must not leak secret.
 	for _, path := range []string{"/api/artwork/spotify", "/api/artwork/preferences"} {
 		w = req("GET", path, "")
 		if w.Code != 200 || strings.Contains(w.Body.String(), secretCookie) {
@@ -123,58 +136,54 @@ func TestDefaultArtworkProvidersAndSpotifyRoutesNeverEchoSecrets(t *testing.T) {
 	}
 }
 
-func TestArtworkMeteredModeAndAutoMeteredPolicy(t *testing.T) {
-	origDetect := detectAutoMetered
-	defer func() { detectAutoMetered = origDetect }()
-	detectAutoMetered = func() bool { return true }
-
-	b, err := New(t.TempDir())
+func TestArtworkRouteUpgradesFallbackThumbnailAndSanitizesLegacyConfig(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var tidalCalls int
-	tidalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tidalCalls++
-		_, _ = w.Write([]byte(`{"tracks":{"items":[{"title":"Song","artists":[{"name":"Artist"}],"album":{"title":"Album","videoCover":"11111111-2222-3333-4444-555555555555"}}]}}`))
-	}))
-	defer tidalServer.Close()
-	tidal := artwork.NewTidalCanvas()
-	tidal.BaseURL = tidalServer.URL
-	tidal.HTTP = tidalServer.Client()
-	tidal.AllowLocalHTTP = true
-	b.Artwork.Register(tidal)
-
-	h := b.Handler(nil)
-	req := func(method, path, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Header.Set("X-YTM-Client", "desktop")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w
+	// Persist legacy features.json with removed providers and verify startup sanitizes cleanly.
+	legacy := map[string]any{
+		"version":                 1,
+		"hiddenShelves":           []string{},
+		"theme":                   "system",
+		"font":                    "system",
+		"playerMode":              "full",
+		"language":                "id",
+		"audioCacheBytes":         512 << 20,
+		"imageCacheBytes":         128 << 20,
+		"discordActivity":         "track",
+		"lyricsProviders":         []string{"lrclib", "youtube-music"},
+		"lyricsDisabled":          map[string]bool{},
+		"artworkProviders":        []string{"tidal", "apple", "itunes", "community", "spotify"},
+		"artworkDisabled":         map[string]bool{"community": true, "spotify": true},
+		"appleMusicStorefront":    "us",
+		"signatureBaseUrl":        "https://legacy.example",
+		"artworkDisableOnMetered": true,
+	}
+	if err := b.Store.Write("features.json", legacy); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := New(dir)
+	if err != nil {
+		t.Fatalf("legacy features.json failed to load: %v", err)
+	}
+	if got := strings.Join(reloaded.Features.ArtworkProviders, ","); got != "tidal,apple,spotify" {
+		t.Fatalf("legacy providers not sanitized: %q", got)
 	}
 
-	// Enable disableOnMetered with meteredMode="auto" while OS reports autoMetered=true.
-	w := req("PUT", "/api/artwork/preferences", `{"providers":["tidal"],"disabled":{},"disableOnMetered":true,"meteredMode":"auto","storefront":"us","genreEnabled":false}`)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"meteredMode":"auto"`) || !strings.Contains(w.Body.String(), `"autoMetered":true`) || !strings.Contains(w.Body.String(), `"effectiveMetered":true`) {
-		t.Fatalf("PUT auto meteredMode failed: %d %s", w.Code, w.Body.String())
+	// Disable all external providers to verify fallbackThumbnail upscaling directly.
+	reloaded.Artwork.Configure(artwork.Config{Priority: []string{}})
+	h := reloaded.Handler(nil)
+	thumb := "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj"
+	r := httptest.NewRequest("GET", "/api/artwork?id=vid123&title=Song&artist=Artist&thumbnail="+url.QueryEscape(thumb), nil)
+	r.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("GET /api/artwork = %d %s", w.Code, w.Body.String())
 	}
-	w = req("GET", "/api/artwork?title=Song&artist=Artist&album=Album", "")
-	if w.Code != 200 || tidalCalls != 0 || !strings.Contains(w.Body.String(), `"metered-disabled"`) || !strings.Contains(w.Body.String(), `"autoMetered":true`) {
-		t.Fatalf("auto-metered failed to block lookup: %d calls=%d body=%s", w.Code, tidalCalls, w.Body.String())
-	}
-
-	// Override with meteredMode="unmetered" even though OS autoMetered is still true.
-	w = req("PUT", "/api/artwork/preferences", `{"providers":["tidal"],"disabled":{},"disableOnMetered":true,"meteredMode":"unmetered","storefront":"us","genreEnabled":false}`)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"effectiveMetered":false`) {
-		t.Fatalf("PUT unmetered failed: %d %s", w.Code, w.Body.String())
-	}
-	w = req("GET", "/api/artwork?title=Song&artist=Artist&album=Album", "")
-	if w.Code != 200 || tidalCalls != 1 || !strings.Contains(w.Body.String(), "resources.tidal.com/videos/11111111/2222/3333/4444/555555555555/1280x1280.mp4") {
-		t.Fatalf("unmetered override failed to fetch tidal canvas: %d calls=%d body=%s", w.Code, tidalCalls, w.Body.String())
-	}
-
-	// Reject invalid meteredMode.
-	if w = req("PUT", "/api/artwork/preferences", `{"providers":["tidal"],"disabled":{},"meteredMode":"cellular-only"}`); w.Code != 400 {
-		t.Fatalf("accepted invalid meteredMode: %d %s", w.Code, w.Body.String())
+	if !strings.Contains(w.Body.String(), "=w1200-h1200-l90-rj") {
+		t.Fatalf("expected upgraded 1200x1200 fallbackThumbnail, got %s", w.Body.String())
 	}
 }
