@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,48 @@ func TestNativeAudioStartWithSeekAndMetadata(t *testing.T) {
 	}
 	controller.stop()
 	waitNativeState(t, controller, "stopped")
+}
+
+func TestNativeAudioPreStartVolumeAndFriendlyError(t *testing.T) {
+	if _, err := execLookPathFFmpeg(); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	releaseHTTP := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-releaseHTTP
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write(testToneWAV(48000))
+	}))
+	defer server.Close()
+
+	var observedGain float64
+	controller := &nativeAudioController{
+		drain: func(r io.Reader, _ <-chan nativeaudio.Control, _ func(uint64), initialGain float64, _ bool) (uint64, error) {
+			observedGain = initialGain
+			return 0, nativeaudio.ErrUnsupportedFormat
+		},
+	}
+	if err := controller.start(server.URL+"/api/audio/fixture", 1); err != nil {
+		t.Fatal(err)
+	}
+	// Setting volume while HTTP/FFmpeg is still starting must not block.
+	volStart := time.Now()
+	if err := controller.setVolume(0.42); err != nil {
+		t.Fatalf("setVolume during starting failed: %v", err)
+	}
+	if elapsed := time.Since(volStart); elapsed > 200*time.Millisecond {
+		t.Fatalf("setVolume during starting blocked for %s", elapsed)
+	}
+	close(releaseHTTP)
+
+	waitNativeState(t, controller, "error")
+	if observedGain != 0.42 {
+		t.Fatalf("drain initialGain = %.2f, want 0.42", observedGain)
+	}
+	snap := controller.snapshot()
+	if !strings.Contains(snap.Error, "not supported") || !strings.Contains(snap.Error, "shared WebView fallback is available") {
+		t.Fatalf("unexpected exclusive error message: %q", snap.Error)
+	}
 }
 
 func execLookPathFFmpeg() (string, error) { return exec.LookPath("ffmpeg") }
