@@ -11,6 +11,58 @@ import type { ArtworkResult, Item, NativeAudioStatus, StreamInfo } from "../type
 
 export type FullPlayerTab = "next" | "lyrics" | "telemetry";
 
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+function validHex(value: unknown): string | undefined {
+  return typeof value === "string" && HEX_COLOR_RE.test(value.trim())
+    ? value.trim()
+    : undefined;
+}
+
+function isNearMonochromeExtreme(hex: string): boolean {
+  const raw = hex.slice(1);
+  const full =
+    raw.length === 3
+      ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`
+      : raw;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return (max < 24 || min > 232) && max - min < 16;
+}
+
+export function resolveArtworkColorStyle(
+  artwork: ArtworkResult | null,
+): React.CSSProperties | undefined {
+  const colors = artwork?.colors;
+  if (!colors || typeof colors !== "object") return undefined;
+
+  const bg =
+    validHex(colors.background) ??
+    validHex(colors.key) ??
+    validHex(colors.primary);
+
+  const glowCandidates = [
+    validHex(colors.key),
+    validHex(colors.primary),
+    validHex(colors.secondary),
+    validHex(colors.text1),
+    validHex(colors.background),
+  ].filter((c): c is string => Boolean(c));
+
+  const glow =
+    glowCandidates.find((c) => !isNearMonochromeExtreme(c)) ??
+    glowCandidates[0];
+
+  if (!bg && !glow) return undefined;
+  const style: Record<string, string> = {};
+  if (bg) style["--art-bg"] = bg;
+  if (glow) style["--art-glow"] = glow;
+  return style as React.CSSProperties;
+}
+
 export type FullPlayerViewProps = {
   item?: Item;
   artwork: ArtworkResult | null;
@@ -74,6 +126,7 @@ export function FullPlayerView({
   const showMotion = Boolean(
     item && artwork?.motionUrl && !reduceMotion,
   );
+  const artColorStyle = resolveArtworkColorStyle(artwork);
 
   const hasRecommended = queue.some((entry) => entry.recommended);
   const queueSourceLabel =
@@ -90,15 +143,34 @@ export function FullPlayerView({
   return (
     <section
       className="full-player-screen"
+      style={artColorStyle}
       aria-label={en ? "Full player" : "Pemutar penuh"}
     >
+      <div className="full-player-backdrop" aria-hidden="true">
+        <Cover
+          item={item}
+          srcOverride={artwork?.albumArtworkUrl}
+          size={1200}
+          className="full-player-backdrop-cover"
+        />
+        {showMotion && (
+          <MotionArtwork
+            url={artwork!.motionUrl!}
+            fallbackUrl={artwork?.motionFallbackUrl}
+            playing={playing}
+            className="full-player-backdrop-motion"
+          />
+        )}
+        <div className="full-player-backdrop-bloom" />
+      </div>
+
       <div className="full-player-stage">
         <div className="full-player-hero">
           <div className="full-art">
             <Cover
               item={item}
               srcOverride={artwork?.albumArtworkUrl}
-              size={560}
+              size={1200}
               priority
               className="full-art-cover"
             />

@@ -149,6 +149,18 @@ export type NativeAudioStatus = {
 
 export type ThemeMode = "system" | "dark" | "oled" | "light";
 
+export type ArtworkColors = {
+  background?: string;
+  primary?: string;
+  secondary?: string;
+  key?: string;
+  text1?: string;
+  text2?: string;
+  text3?: string;
+  text4?: string;
+  [key: string]: string | undefined;
+};
+
 export type ArtworkResult = {
   provider?: string;
   albumArtworkUrl?: string;
@@ -160,7 +172,7 @@ export type ArtworkResult = {
   releaseDate?: string;
   year?: number;
   genres?: string[];
-  colors?: unknown;
+  colors?: ArtworkColors;
   artistUrl?: string;
 };
 

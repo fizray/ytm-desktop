@@ -464,19 +464,42 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
     const main = document.querySelector(".main-content")!.getBoundingClientRect();
     const screen = document.querySelector(".full-player-screen")!.getBoundingClientRect();
     const art = document.querySelector(".full-art")!.getBoundingClientRect();
+    const panel = document.querySelector(".full-player-panel")!;
+    const panelRect = panel.getBoundingClientRect();
+    const panelStyle = getComputedStyle(panel);
     return {
       mainWidth: Math.round(main.width),
       screenWidth: Math.round(screen.width),
+      screenHeight: Math.round(screen.height),
+      screenLeft: Math.round(screen.left),
       screenTop: Math.round(screen.top),
+      screenBottom: Math.round(screen.bottom),
       mainTop: Math.round(main.top),
       artWidth: Math.round(art.width),
       artHeight: Math.round(art.height),
+      artLeft: Math.round(art.left),
+      artTop: Math.round(art.top),
+      artBottom: Math.round(art.bottom),
+      panelRadius: parseFloat(panelStyle.borderTopLeftRadius),
+      panelRightGap: Math.round(screen.right - panelRect.right),
+      panelTopGap: Math.round(panelRect.top - screen.top),
+      panelBottomGap: Math.round(screen.bottom - panelRect.bottom),
     };
   });
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.mainWidth);
   expect(playerRectAudit.screenTop).toBe(playerRectAudit.mainTop);
-  expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(320);
-  expect(playerRectAudit.artHeight).toBe(playerRectAudit.artWidth);
+  // Full-bleed left-side artwork flush top, left, and bottom, spanning ~58-68% width
+  expect(playerRectAudit.artLeft).toBe(playerRectAudit.screenLeft);
+  expect(playerRectAudit.artTop).toBe(playerRectAudit.screenTop);
+  expect(playerRectAudit.artBottom).toBe(playerRectAudit.screenBottom);
+  expect(playerRectAudit.artWidth).toBeGreaterThanOrEqual(
+    Math.round(playerRectAudit.screenWidth * 0.56),
+  );
+  // Floating translucent rounded right panel with margins on top, right, bottom
+  expect(playerRectAudit.panelRadius).toBeGreaterThanOrEqual(16);
+  expect(playerRectAudit.panelRightGap).toBeGreaterThanOrEqual(12);
+  expect(playerRectAudit.panelTopGap).toBeGreaterThanOrEqual(12);
+  expect(playerRectAudit.panelBottomGap).toBeGreaterThanOrEqual(12);
 
   // 2) Capture Full View (UP NEXT tab active, no burger button, locked 72px left rail, clean 68px bottom bar)
   await page.screenshot({
