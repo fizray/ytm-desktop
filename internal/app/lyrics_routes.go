@@ -155,7 +155,7 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 		f := b.featureSnapshot()
 		var romanKey string
 		romanConfigured := f.LyricsRomanizationURL != "" && b.Store.LoadSecret("lyrics-romanize", &romanKey) == nil
-		jsonOut(w, map[string]any{"providers": f.LyricsProviders, "disabled": f.LyricsDisabled, "preferWords": f.LyricsPreferWords, "offsetSeconds": f.LyricsOffsetSeconds, "blurInactive": f.LyricsBlurInactive, "translation": map[string]any{"configured": f.LyricsTranslationURL != "" && f.LyricsTranslationTarget != "", "baseUrl": f.LyricsTranslationURL, "target": f.LyricsTranslationTarget}, "romanization": map[string]any{"configured": romanConfigured, "baseUrl": f.LyricsRomanizationURL, "language": f.LyricsRomanizationLanguage}})
+		jsonOut(w, map[string]any{"providers": f.LyricsProviders, "disabled": f.LyricsDisabled, "preferWords": f.LyricsPreferWords, "offsetSeconds": f.LyricsOffsetSeconds, "blurInactive": f.LyricsBlurInactive, "romanizeEnabled": f.LyricsRomanizeEnabled, "translationEnabled": f.LyricsTranslationEnabled, "translation": map[string]any{"configured": f.LyricsTranslationURL != "" && f.LyricsTranslationTarget != "", "baseUrl": f.LyricsTranslationURL, "target": f.LyricsTranslationTarget}, "romanization": map[string]any{"configured": romanConfigured, "baseUrl": f.LyricsRomanizationURL, "language": f.LyricsRomanizationLanguage}})
 	})
 	mux.HandleFunc("DELETE /api/lyrics/translation", func(w http.ResponseWriter, r *http.Request) {
 		if e := b.Translator.SetKey(""); e != nil {
@@ -179,11 +179,13 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("PUT /api/lyrics/preferences", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
-			Providers     []string        `json:"providers"`
-			Disabled      map[string]bool `json:"disabled"`
-			PreferWords   bool            `json:"preferWords"`
-			OffsetSeconds int             `json:"offsetSeconds"`
-			BlurInactive  *bool           `json:"blurInactive"`
+			Providers          []string        `json:"providers"`
+			Disabled           map[string]bool `json:"disabled"`
+			PreferWords        bool            `json:"preferWords"`
+			OffsetSeconds      int             `json:"offsetSeconds"`
+			BlurInactive       *bool           `json:"blurInactive"`
+			RomanizeEnabled    *bool           `json:"romanizeEnabled"`
+			TranslationEnabled *bool           `json:"translationEnabled"`
 		}
 		if decode(r, &v) != nil {
 			failure(w, 400, errors.New("lyrics preferences invalid"))
@@ -198,6 +200,12 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 		if v.BlurInactive != nil {
 			next.LyricsBlurInactive = *v.BlurInactive
 		}
+		if v.RomanizeEnabled != nil {
+			next.LyricsRomanizeEnabled = *v.RomanizeEnabled
+		}
+		if v.TranslationEnabled != nil {
+			next.LyricsTranslationEnabled = *v.TranslationEnabled
+		}
 		err := next.Validate()
 		if err == nil {
 			err = b.Store.Write("features.json", next)
@@ -211,7 +219,7 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			return
 		}
 		b.configureLyrics(next)
-		jsonOut(w, map[string]any{"providers": next.LyricsProviders, "disabled": next.LyricsDisabled, "preferWords": next.LyricsPreferWords, "offsetSeconds": next.LyricsOffsetSeconds, "blurInactive": next.LyricsBlurInactive})
+		jsonOut(w, map[string]any{"providers": next.LyricsProviders, "disabled": next.LyricsDisabled, "preferWords": next.LyricsPreferWords, "offsetSeconds": next.LyricsOffsetSeconds, "blurInactive": next.LyricsBlurInactive, "romanizeEnabled": next.LyricsRomanizeEnabled, "translationEnabled": next.LyricsTranslationEnabled})
 	})
 	mux.HandleFunc("DELETE /api/lyrics/romanization", func(w http.ResponseWriter, r *http.Request) {
 		if e := b.Store.DeleteSecret("lyrics-romanize"); e != nil {
@@ -447,27 +455,6 @@ func (b *Backend) registerLyricsRoutes(mux *http.ServeMux) {
 			return
 		}
 		jsonOut(w, map[string]any{"status": "ok", "romanized": out.RomanizedText})
-	})
-	mux.HandleFunc("POST /api/lyrics/import", func(w http.ResponseWriter, r *http.Request) {
-		name := r.URL.Query().Get("filename")
-		if name == "" {
-			name = r.Header.Get("X-Filename")
-		}
-		if len(name) > 255 {
-			failure(w, 400, errors.New("filename invalid"))
-			return
-		}
-		data, e := io.ReadAll(io.LimitReader(r.Body, (16<<20)+1))
-		if e != nil || len(data) > 16<<20 {
-			failure(w, 413, errors.New("lyrics import exceeds 16 MB"))
-			return
-		}
-		doc, e := lyrics.ReadEmbeddedBytes(name, data)
-		if e != nil {
-			failure(w, 400, e)
-			return
-		}
-		jsonOut(w, doc)
 	})
 }
 func firstNonEmpty(v, def string) string {

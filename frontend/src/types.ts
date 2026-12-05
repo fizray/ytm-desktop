@@ -19,6 +19,7 @@ export type Item = {
   releaseDate?: string;
   year?: number;
   viewCount?: number;
+  plays?: string;
   likeCount?: number;
   commentCount?: number;
   editable?: boolean;
@@ -33,12 +34,31 @@ export type Shelf = {
   params?: string;
 };
 
+export type AlbumMeta = {
+  title?: string;
+  artist?: string;
+  artistBrowseId?: string;
+  artistAvatar?: string;
+  thumbnail?: string;
+  type?: string;
+  year?: number;
+  trackCount?: number;
+  durationText?: string;
+  subtitle?: string;
+  secondSubtitle?: string;
+  description?: string;
+  browseId?: string;
+  playlistId?: string;
+  librarySaved?: boolean;
+};
+
 export type Page = {
   title: string;
   shelves: Shelf[];
   items: Item[];
   personal: boolean;
   continuation?: string;
+  album?: AlbumMeta;
   editable?: boolean;
   canReorder?: boolean;
   canDelete?: boolean;
@@ -167,6 +187,9 @@ export type Features = {
   lyricsProviders: string[];
   lyricsDisabled: Record<string, boolean>;
   lyricsPreferWords: boolean;
+  lyricsBlurInactive?: boolean;
+  lyricsRomanizeEnabled?: boolean;
+  lyricsTranslationEnabled?: boolean;
   lyricsOffsetSeconds: number;
   lyricsTranslationUrl: string;
   lyricsTranslationTarget: string;

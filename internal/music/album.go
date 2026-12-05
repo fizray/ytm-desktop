@@ -1,6 +1,12 @@
 package music
 
-import "strings"
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"ytmusic-desktop/internal/model"
+)
 
 // AlbumLibraryInfo reads a scoped album menu/header, never a page's track rows.
 func AlbumLibraryInfo(v any) (playlistID string, saved *bool) {
@@ -13,6 +19,24 @@ func AlbumLibraryInfo(v any) (playlistID string, saved *bool) {
 					status = &liked
 				}
 				targets[id] = status
+				return true
+			}
+		}
+		if toggle := object(node["toggleButtonRenderer"]); len(toggle) > 0 {
+			id := str(nested(toggle, "defaultServiceEndpoint", "likeEndpoint", "target", "playlistId"))
+			if id == "" {
+				id = str(nested(toggle, "toggledServiceEndpoint", "likeEndpoint", "target", "playlistId"))
+			}
+			if id != "" {
+				var status *bool
+				if isToggled, ok := toggle["isToggled"].(bool); ok {
+					status = boolPtr(isToggled)
+				} else if liked, known := ParseLikeStatus(node); known {
+					status = &liked
+				}
+				if _, exists := targets[id]; !exists || targets[id] == nil {
+					targets[id] = status
+				}
 				return true
 			}
 		}
@@ -284,4 +308,352 @@ func ParsePlaylistPageCapabilities(data any) PlaylistCapabilities {
 		return PlaylistCapabilities{}
 	}
 	return s.resolve()
+}
+
+var trackCountPattern = regexp.MustCompile(`(?i)\b(\d+)\s*(?:songs?|tracks?|lagu)\b`)
+
+func cleanSeparator(s string) string {
+	s = strings.ReplaceAll(s, " • ", " · ")
+	return strings.TrimSpace(s)
+}
+
+func isAlbumSubtitleType(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "album", "ep", "single", "singel":
+		return true
+	default:
+		return false
+	}
+}
+
+func albumWatchPlaylistID(v any) string {
+	var found string
+	walk(v, func(node map[string]any) bool {
+		if found != "" {
+			return true
+		}
+		if wp := object(node["watchPlaylistEndpoint"]); len(wp) > 0 {
+			if pid := str(wp["playlistId"]); pid != "" && !strings.HasPrefix(pid, "RDAM") {
+				found = pid
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// ParseAlbumHeader extracts structured album metadata from musicResponsiveHeaderRenderer
+// or musicDetailHeaderRenderer. When forceAlbum is false, it only returns metadata if
+// the page clearly represents an album (not a playlist or artist page).
+func ParseAlbumHeader(data any, browseID string, forceAlbum bool) *model.AlbumMeta {
+	isPlaylistPage := false
+	walk(data, func(node map[string]any) bool {
+		if _, ok := node["musicEditablePlaylistDetailHeaderRenderer"]; ok {
+			isPlaylistPage = true
+			return true
+		}
+		if _, ok := node["musicPlaylistShelfRenderer"]; ok {
+			isPlaylistPage = true
+			return true
+		}
+		return false
+	})
+	if isPlaylistPage && !forceAlbum {
+		return nil
+	}
+
+	var header map[string]any
+	walk(data, func(node map[string]any) bool {
+		if len(header) > 0 {
+			return true
+		}
+		for _, key := range []string{"musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"} {
+			if raw, ok := node[key]; ok {
+				header = object(raw)
+				return true
+			}
+		}
+		return false
+	})
+	if len(header) == 0 {
+		return nil
+	}
+
+	title := strings.TrimSpace(text(header["title"]))
+	subtitleRaw := text(header["subtitle"])
+	secondSubtitleRaw := text(header["secondSubtitle"])
+	playlistID, saved := AlbumLibraryInfo(header)
+	if playlistID == "" {
+		playlistID = albumWatchPlaylistID(header["buttons"])
+	}
+	if playlistID == "" {
+		playlistID = albumWatchPlaylistID(header)
+	}
+
+	// Determine album type and year from subtitle runs.
+	var albumType string
+	var year int
+	var subtitleParts []string
+	var artists []string
+	var artistBrowseID string
+
+	// Modern two-column header carries artist in straplineTextOne + straplineThumbnail.
+	for _, rawRun := range arr(nested(header, "straplineTextOne", "runs")) {
+		run := object(rawRun)
+		label := strings.TrimSpace(str(run["text"]))
+		if label == "" || label == "•" || label == "·" || label == "," || label == "&" {
+			continue
+		}
+		_, bid, _, pageType := endpoint(run["navigationEndpoint"])
+		if strings.Contains(pageType, "ARTIST") || strings.HasPrefix(bid, "UC") {
+			artists = append(artists, label)
+			if artistBrowseID == "" {
+				artistBrowseID = bid
+			}
+		} else if len(artists) == 0 {
+			artists = append(artists, label)
+		}
+	}
+
+	for _, rawRun := range arr(nested(header, "subtitle", "runs")) {
+		run := object(rawRun)
+		label := strings.TrimSpace(str(run["text"]))
+		if label == "" || label == "•" || label == "·" {
+			continue
+		}
+		_, bid, _, pageType := endpoint(run["navigationEndpoint"])
+		if strings.Contains(pageType, "ARTIST") || strings.HasPrefix(bid, "UC") {
+			if len(artists) == 0 {
+				artists = append(artists, label)
+			}
+			if artistBrowseID == "" {
+				artistBrowseID = bid
+			}
+			continue
+		}
+		if albumType == "" && isAlbumSubtitleType(label) {
+			albumType = label
+		}
+		if year == 0 {
+			if y := yearPattern.FindString(label); y != "" {
+				year, _ = strconv.Atoi(y)
+			}
+		}
+		subtitleParts = append(subtitleParts, label)
+	}
+	if year == 0 {
+		if y := yearPattern.FindString(subtitleRaw); y != "" {
+			year, _ = strconv.Atoi(y)
+		}
+	}
+
+	// Fallback artist browseId from header menu ("Go to artist").
+	if artistBrowseID == "" {
+		walk(header["buttons"], func(node map[string]any) bool {
+			if artistBrowseID != "" {
+				return true
+			}
+			if nav := object(node["menuNavigationItemRenderer"]); len(nav) > 0 {
+				_, bid, _, pageType := endpoint(nav["navigationEndpoint"])
+				if strings.Contains(pageType, "ARTIST") || strings.HasPrefix(bid, "UC") {
+					artistBrowseID = bid
+					return true
+				}
+			}
+			return false
+		})
+	}
+
+	looksLikeAlbum := forceAlbum ||
+		strings.HasPrefix(browseID, "MPRE") ||
+		albumType != "" ||
+		strings.HasPrefix(playlistID, "OLAK")
+	if !looksLikeAlbum {
+		return nil
+	}
+
+	// If header had nothing useful (e.g. unit test fixture with only a menu), don't fabricate an empty AlbumMeta.
+	thumb := thumbnail(header["thumbnail"])
+	artistAvatar := thumbnail(header["straplineThumbnail"])
+	desc := strings.TrimSpace(text(nested(header, "description", "musicDescriptionShelfRenderer", "description")))
+	if desc == "" {
+		desc = strings.TrimSpace(text(header["description"]))
+	}
+	if title == "" && thumb == "" && len(artists) == 0 && albumType == "" && year == 0 && desc == "" && browseID == "" {
+		return nil
+	}
+
+	// Parse track count & duration text from secondSubtitle ("12 songs • 44 minutes").
+	var trackCount int
+	var durationText string
+	if m := trackCountPattern.FindStringSubmatch(secondSubtitleRaw); len(m) == 2 {
+		trackCount, _ = strconv.Atoi(m[1])
+	}
+	for _, part := range strings.Split(strings.ReplaceAll(secondSubtitleRaw, " · ", " • "), " • ") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if trackCountPattern.MatchString(p) {
+			continue
+		}
+		if durationText == "" {
+			durationText = p
+		}
+	}
+
+	subtitle := strings.Join(subtitleParts, " · ")
+	if subtitle == "" {
+		subtitle = cleanSeparator(subtitleRaw)
+	}
+
+	return &model.AlbumMeta{
+		Title:          title,
+		Artist:         strings.Join(artists, ", "),
+		ArtistBrowseID: artistBrowseID,
+		ArtistAvatar:   artistAvatar,
+		Thumbnail:      thumb,
+		Type:           albumType,
+		Year:           year,
+		TrackCount:     trackCount,
+		DurationText:   durationText,
+		Subtitle:       subtitle,
+		SecondSubtitle: cleanSeparator(secondSubtitleRaw),
+		Description:    desc,
+		BrowseID:       browseID,
+		PlaylistID:     playlistID,
+		LibrarySaved:   saved,
+	}
+}
+
+func formatAlbumDuration(totalSeconds int) string {
+	if totalSeconds <= 0 {
+		return ""
+	}
+	mins := totalSeconds / 60
+	if mins < 1 {
+		return fmt.Sprintf("%d sec", totalSeconds)
+	}
+	if mins < 60 {
+		if mins == 1 {
+			return "1 minute"
+		}
+		return fmt.Sprintf("%d minutes", mins)
+	}
+	hours := mins / 60
+	rem := mins % 60
+	if rem == 0 {
+		if hours == 1 {
+			return "1 hour"
+		}
+		return fmt.Sprintf("%d hours", hours)
+	}
+	return fmt.Sprintf("%d hr %d min", hours, rem)
+}
+
+// ApplyAlbumMetadata propagates album cover, artist, album title, year, and playlistId
+// onto the album's track shelf items and backfills count/duration if absent.
+func ApplyAlbumMetadata(p *model.Page) {
+	if p == nil || p.Album == nil {
+		return
+	}
+	a := p.Album
+	if a.Title != "" {
+		p.Title = a.Title
+	}
+	enrichSong := func(item *model.Item) {
+		if item.Kind != "song" {
+			return
+		}
+		if item.Thumbnail == "" && a.Thumbnail != "" {
+			item.Thumbnail = a.Thumbnail
+		}
+		if item.Artist == "" && a.Artist != "" {
+			item.Artist = a.Artist
+		}
+		if item.Album == "" && a.Title != "" {
+			item.Album = a.Title
+		}
+		if item.Year == 0 && a.Year > 0 {
+			item.Year = a.Year
+		}
+		if item.PlaylistID == "" && a.PlaylistID != "" {
+			item.PlaylistID = a.PlaylistID
+		}
+	}
+
+	// Only enrich the primary album track shelf (first shelf containing songs) and matching items in p.Items.
+	albumSongIDs := map[string]bool{}
+	songCount := 0
+	totalSeconds := 0
+	for sIdx := range p.Shelves {
+		hasSongs := false
+		for _, item := range p.Shelves[sIdx].Items {
+			if item.Kind == "song" {
+				hasSongs = true
+				break
+			}
+		}
+		if !hasSongs {
+			continue
+		}
+		for i := range p.Shelves[sIdx].Items {
+			if p.Shelves[sIdx].Items[i].Kind == "song" {
+				enrichSong(&p.Shelves[sIdx].Items[i])
+				albumSongIDs[p.Shelves[sIdx].Items[i].ID] = true
+				songCount++
+				totalSeconds += p.Shelves[sIdx].Items[i].Duration
+			}
+		}
+		break
+	}
+	for i := range p.Items {
+		if p.Items[i].Kind == "song" && (len(albumSongIDs) == 0 || albumSongIDs[p.Items[i].ID]) {
+			enrichSong(&p.Items[i])
+		}
+	}
+	if songCount == 0 {
+		for _, item := range p.Items {
+			if item.Kind == "song" {
+				songCount++
+				totalSeconds += item.Duration
+			}
+		}
+	}
+	if a.TrackCount == 0 && songCount > 0 {
+		a.TrackCount = songCount
+	}
+	if a.DurationText == "" && totalSeconds > 0 {
+		a.DurationText = formatAlbumDuration(totalSeconds)
+	}
+	if a.SecondSubtitle == "" && a.TrackCount > 0 {
+		parts := []string{}
+		if a.TrackCount == 1 {
+			parts = append(parts, "1 song")
+		} else {
+			parts = append(parts, fmt.Sprintf("%d songs", a.TrackCount))
+		}
+		if a.DurationText != "" {
+			parts = append(parts, a.DurationText)
+		}
+		a.SecondSubtitle = strings.Join(parts, " · ")
+	}
+}
+
+// EnsureAlbumBrowseMetadata guarantees that an explicit MPRE* album browse page
+// gets its AlbumMeta (including BrowseID) populated and applied to tracks.
+func EnsureAlbumBrowseMetadata(p *model.Page, data any, browseID string) {
+	if p == nil || !strings.HasPrefix(browseID, "MPRE") {
+		return
+	}
+	if p.Album == nil {
+		p.Album = ParseAlbumHeader(data, browseID, true)
+	}
+	if p.Album != nil {
+		if p.Album.BrowseID == "" {
+			p.Album.BrowseID = browseID
+		}
+		ApplyAlbumMetadata(p)
+	}
 }

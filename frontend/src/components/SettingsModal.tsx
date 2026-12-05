@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, Info, LogOut } from "lucide-react";
+import { ExternalLink, LogOut } from "lucide-react";
 import { api } from "../api";
 import { t } from "../i18n";
 import { ArtworkPanel } from "../ArtworkPanel";
@@ -31,6 +31,40 @@ import type {
   Status,
 } from "../types";
 
+type LyricsPrefsState = {
+  providers: string[];
+  disabled: Record<string, boolean>;
+  preferWords: boolean;
+  offsetSeconds: number;
+  blurInactive: boolean;
+  romanizeEnabled: boolean;
+  translationEnabled: boolean;
+};
+
+type LyricsPrefsResponse = LyricsPrefsState & {
+  translation?: { configured: boolean; baseUrl: string; target: string };
+  romanization?: { configured: boolean; baseUrl: string; language: string };
+};
+
+const LYRICS_PROVIDER_NAMES: Record<string, string> = {
+  lrclib: "LRCLIB",
+  "youtube-music": "YouTube Music",
+};
+
+const DEFAULT_LYRICS_PREFS: LyricsPrefsState = {
+  providers: ["lrclib", "youtube-music"],
+  disabled: {},
+  preferWords: true,
+  offsetSeconds: 0,
+  blurInactive: true,
+  romanizeEnabled: false,
+  translationEnabled: false,
+};
+
+function notifyLyricsPrefsUpdated() {
+  window.dispatchEvent(new CustomEvent("ytmd:lyrics-prefs-updated"));
+}
+
 export type SettingsModalProps = {
   open: boolean;
   onClose: () => void;
@@ -41,12 +75,12 @@ export type SettingsModalProps = {
   current?: Item;
   nativeMode: boolean;
   busy: string;
-  searchHistory: string[];
+  searchHistory?: string[];
   replayEvents: ListeningEvent[];
   replayPeriod: Period;
   onReplayPeriod: (period: Period) => void;
   onLoadReplay: () => void;
-  onOpenReplayModal: () => void;
+  onOpenReplayModal?: () => void;
   onUpdateFeatures: (patch: Partial<Features>) => void;
   onUpdateArtwork: (value: ArtworkResult | null) => void;
   onUpdateQuality: (quality: PlayerState["quality"]) => void;
@@ -55,8 +89,8 @@ export type SettingsModalProps = {
   onLogout: () => void;
   onPerform: (name: string, action: () => Promise<void>) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
-  onSelectSearchHistory: (query: string) => void;
-  onClearSearchHistory: () => void;
+  onSelectSearchHistory?: (query: string) => void;
+  onClearSearchHistory?: () => void;
   onFail: (error: unknown) => void;
 };
 
@@ -70,12 +104,10 @@ export default function SettingsModal({
   current,
   nativeMode,
   busy,
-  searchHistory,
   replayEvents,
   replayPeriod,
   onReplayPeriod,
   onLoadReplay,
-  onOpenReplayModal,
   onUpdateFeatures,
   onUpdateArtwork,
   onUpdateQuality,
@@ -84,39 +116,191 @@ export default function SettingsModal({
   onLogout,
   onPerform,
   onRefreshStatus,
-  onSelectSearchHistory,
-  onClearSearchHistory,
   onFail,
 }: SettingsModalProps) {
+  const en = features.language === "en";
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
   const [cacheInfo, setCacheInfo] = useState<{
     audio: { usedBytes: number; maxBytes: number };
     images: { usedBytes: number; maxBytes: number };
   } | null>(null);
-  const [cachedItems, setCachedItems] = useState<
-    Array<{
-      id: string;
-      itag: number;
-      title: string;
-      artist: string;
-      bytes: number;
-      length: number;
-      complete: boolean;
-    }>
-  >([]);
+
+  const [lyricsPrefs, setLyricsPrefs] = useState<LyricsPrefsState>({
+    providers: features.lyricsProviders?.length
+      ? features.lyricsProviders
+      : DEFAULT_LYRICS_PREFS.providers,
+    disabled: features.lyricsDisabled || {},
+    preferWords: features.lyricsPreferWords ?? true,
+    offsetSeconds: features.lyricsOffsetSeconds ?? 0,
+    blurInactive: features.lyricsBlurInactive ?? true,
+    romanizeEnabled: features.lyricsRomanizeEnabled ?? false,
+    translationEnabled: features.lyricsTranslationEnabled ?? false,
+  });
+  const [lyricsError, setLyricsError] = useState("");
+  const [translationConfigured, setTranslationConfigured] = useState(false);
+  const [translationUrl, setTranslationUrl] = useState(
+    features.lyricsTranslationUrl || "https://libretranslate.com",
+  );
+  const [translationTarget, setTranslationTarget] = useState(
+    features.lyricsTranslationTarget || features.language || "id",
+  );
+  const [translationKey, setTranslationKey] = useState("");
+  const [romanConfigured, setRomanConfigured] = useState(false);
+  const [romanUrl, setRomanUrl] = useState(features.lyricsRomanizationUrl || "");
+  const [romanLanguage, setRomanLanguage] = useState(
+    features.lyricsRomanizationLanguage || "auto",
+  );
+  const [romanKey, setRomanKey] = useState("");
+  const [lyricsSaving, setLyricsSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setLyricsError("");
     void api<typeof cacheInfo>("cache")
       .then((v) => {
         if (v?.audio) setCacheInfo(v);
       })
       .catch(() => {});
-    void api<{ items: typeof cachedItems }>("cache/items")
-      .then((v) => setCachedItems(v.items || []))
-      .catch(() => setCachedItems([]));
+    void api<LyricsPrefsResponse>("lyrics/preferences")
+      .then((v) => {
+        setLyricsPrefs({
+          providers:
+            v.providers && v.providers.length
+              ? v.providers
+              : DEFAULT_LYRICS_PREFS.providers,
+          disabled: v.disabled || {},
+          preferWords: v.preferWords ?? true,
+          offsetSeconds: v.offsetSeconds ?? 0,
+          blurInactive: v.blurInactive ?? true,
+          romanizeEnabled: v.romanizeEnabled ?? false,
+          translationEnabled: v.translationEnabled ?? false,
+        });
+        setTranslationConfigured(Boolean(v.translation?.configured));
+        if (v.translation?.baseUrl) setTranslationUrl(v.translation.baseUrl);
+        if (v.translation?.target) setTranslationTarget(v.translation.target);
+        setRomanConfigured(Boolean(v.romanization?.configured));
+        setRomanUrl(v.romanization?.baseUrl || "");
+        setRomanLanguage(v.romanization?.language || "auto");
+      })
+      .catch(() => {});
   }, [open]);
+
+  async function saveLyricsPrefs(next: LyricsPrefsState) {
+    setLyricsPrefs(next);
+    setLyricsError("");
+    try {
+      await api("lyrics/preferences", next, "PUT");
+      onUpdateFeatures({
+        lyricsProviders: next.providers,
+        lyricsDisabled: next.disabled,
+        lyricsPreferWords: next.preferWords,
+        lyricsOffsetSeconds: next.offsetSeconds,
+        lyricsBlurInactive: next.blurInactive,
+        lyricsRomanizeEnabled: next.romanizeEnabled,
+        lyricsTranslationEnabled: next.translationEnabled,
+      });
+      notifyLyricsPrefsUpdated();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : en
+            ? "Failed to save lyrics preferences"
+            : "Preferensi lirik gagal disimpan";
+      setLyricsError(msg);
+      onFail(err);
+    }
+  }
+
+  async function saveTranslationConfig(clear = false) {
+    setLyricsSaving(true);
+    setLyricsError("");
+    try {
+      if (clear) {
+        await api("lyrics/translation", undefined, "DELETE");
+        setTranslationConfigured(false);
+        setTranslationUrl("https://libretranslate.com");
+        setTranslationTarget(features.language || "id");
+        onUpdateFeatures({
+          lyricsTranslationUrl: "",
+          lyricsTranslationTarget: "",
+        });
+      } else {
+        await api(
+          "lyrics/translation",
+          {
+            baseUrl: translationUrl,
+            target: translationTarget,
+            ...(translationKey ? { apiKey: translationKey } : {}),
+          },
+          "PUT",
+        );
+        setTranslationConfigured(true);
+        onUpdateFeatures({
+          lyricsTranslationUrl: translationUrl,
+          lyricsTranslationTarget: translationTarget,
+        });
+      }
+      setTranslationKey("");
+      notifyLyricsPrefsUpdated();
+    } catch (err) {
+      setTranslationKey("");
+      setLyricsError(
+        err instanceof Error
+          ? err.message
+          : en
+            ? "Translation configuration failed"
+            : "Konfigurasi terjemahan gagal",
+      );
+    } finally {
+      setLyricsSaving(false);
+    }
+  }
+
+  async function saveRomanizationConfig(clear = false) {
+    setLyricsSaving(true);
+    setLyricsError("");
+    try {
+      if (clear) {
+        await api("lyrics/romanization", undefined, "DELETE");
+        setRomanConfigured(false);
+        setRomanUrl("");
+        onUpdateFeatures({
+          lyricsRomanizationUrl: "",
+          lyricsRomanizationLanguage: "",
+        });
+      } else {
+        await api(
+          "lyrics/romanization",
+          {
+            baseUrl: romanUrl,
+            language: romanLanguage,
+            ...(romanKey || !romanConfigured ? { apiKey: romanKey } : {}),
+          },
+          "PUT",
+        );
+        setRomanConfigured(true);
+        onUpdateFeatures({
+          lyricsRomanizationUrl: romanUrl,
+          lyricsRomanizationLanguage: romanLanguage,
+        });
+      }
+      setRomanKey("");
+      notifyLyricsPrefsUpdated();
+    } catch (err) {
+      setRomanKey("");
+      setLyricsError(
+        err instanceof Error
+          ? err.message
+          : en
+            ? "Romanization configuration failed"
+            : "Konfigurasi romanisasi gagal",
+      );
+    } finally {
+      setLyricsSaving(false);
+    }
+  }
 
   function exportReplayCard() {
     const r = aggregateReplay(replayEvents, replayPeriod);
@@ -168,6 +352,7 @@ export default function SettingsModal({
         <TabsList className="settings-tabs-list">
           <Tab value="account">{t(features.language, "account")}</Tab>
           <Tab value="playback">{t(features.language, "playback")}</Tab>
+          <Tab value="lyrics">{t(features.language, "lyrics")}</Tab>
           <Tab value="artwork">{t(features.language, "artwork")}</Tab>
           <Tab value="scrobble">Last.fm</Tab>
           <Tab value="integrations">{t(features.language, "integrations")}</Tab>
@@ -209,15 +394,6 @@ export default function SettingsModal({
           <p className="ui-muted-note">
             {t(features.language, "accountSeparation")}
           </p>
-
-          <Alert
-            tone="warning"
-            title={t(features.language, "googleActivity")}
-            icon={<Info size={16} />}
-          >
-            {status?.history.message ??
-              t(features.language, "googleActivityUnverified")}
-          </Alert>
 
           <Button
             variant="subtle"
@@ -413,6 +589,266 @@ export default function SettingsModal({
           )}
         </TabPanel>
 
+        <TabPanel value="lyrics" className="ui-stack-md">
+          {lyricsError && <Alert tone="warning">{lyricsError}</Alert>}
+
+          <div className="ui-subpanel ui-stack-sm">
+            <strong className="ui-subheading">
+              {t(features.language, "lyrics")}
+            </strong>
+            <Switch
+              label={t(features.language, "blurInactiveLyrics")}
+              checked={lyricsPrefs.blurInactive}
+              onChange={(checked) =>
+                void saveLyricsPrefs({ ...lyricsPrefs, blurInactive: checked })
+              }
+              size="sm"
+            />
+            <Switch
+              label={t(features.language, "preferWordTiming")}
+              checked={lyricsPrefs.preferWords}
+              onChange={(checked) =>
+                void saveLyricsPrefs({ ...lyricsPrefs, preferWords: checked })
+              }
+              size="sm"
+            />
+            <div className="ui-stack-xs">
+              <span className="ui-text-sm">
+                {t(features.language, "offset")}:{" "}
+                {lyricsPrefs.offsetSeconds > 0
+                  ? `+${lyricsPrefs.offsetSeconds}`
+                  : lyricsPrefs.offsetSeconds}{" "}
+                s
+              </span>
+              <Slider
+                min={-30}
+                max={30}
+                step={1}
+                value={lyricsPrefs.offsetSeconds}
+                onChange={(offsetSeconds) =>
+                  setLyricsPrefs((prev) => ({ ...prev, offsetSeconds }))
+                }
+                onChangeEnd={(offsetSeconds) =>
+                  void saveLyricsPrefs({ ...lyricsPrefs, offsetSeconds })
+                }
+                aria-label={t(features.language, "offset")}
+              />
+            </div>
+          </div>
+
+          <div className="ui-subpanel ui-stack-sm">
+            <strong className="ui-subheading">
+              {t(features.language, "providerLyrics")}
+            </strong>
+            <Select
+              label={t(features.language, "chooseProvider")}
+              data={lyricsPrefs.providers.map((id) => ({
+                value: id,
+                label: LYRICS_PROVIDER_NAMES[id] || id,
+              }))}
+              value={lyricsPrefs.providers[0] || "lrclib"}
+              onChange={(selected) => {
+                if (!selected) return;
+                const reordered = [
+                  selected,
+                  ...lyricsPrefs.providers.filter((id) => id !== selected),
+                ];
+                void saveLyricsPrefs({
+                  ...lyricsPrefs,
+                  providers: reordered,
+                  disabled: { ...lyricsPrefs.disabled, [selected]: false },
+                });
+              }}
+            />
+            {lyricsPrefs.providers.map((id, i) => (
+              <div key={id} className="ui-row-between">
+                <span className="ui-text-sm">
+                  {LYRICS_PROVIDER_NAMES[id] || id}
+                </span>
+                <div className="ui-row-xs">
+                  <Button
+                    size="xs"
+                    disabled={i === 0}
+                    onClick={() => {
+                      const providers = [...lyricsPrefs.providers];
+                      [providers[i - 1], providers[i]] = [
+                        providers[i],
+                        providers[i - 1],
+                      ];
+                      void saveLyricsPrefs({ ...lyricsPrefs, providers });
+                    }}
+                  >
+                    {t(features.language, "increase")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    disabled={i === lyricsPrefs.providers.length - 1}
+                    onClick={() => {
+                      const providers = [...lyricsPrefs.providers];
+                      [providers[i + 1], providers[i]] = [
+                        providers[i],
+                        providers[i + 1],
+                      ];
+                      void saveLyricsPrefs({ ...lyricsPrefs, providers });
+                    }}
+                  >
+                    {t(features.language, "decrease")}
+                  </Button>
+                  <Switch
+                    size="sm"
+                    aria-label={`${LYRICS_PROVIDER_NAMES[id] || id} enabled`}
+                    checked={!lyricsPrefs.disabled[id]}
+                    onChange={(enabled) =>
+                      void saveLyricsPrefs({
+                        ...lyricsPrefs,
+                        disabled: { ...lyricsPrefs.disabled, [id]: !enabled },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            ))}
+            <p className="ui-muted-note">
+              {t(features.language, "providerOrderHint")}
+            </p>
+          </div>
+
+          <div className="ui-subpanel ui-stack-sm">
+            <div className="ui-row-between">
+              <strong className="ui-subheading">
+                {en ? "Romanize" : "Romanisasi"}
+              </strong>
+              <Badge tone={romanConfigured ? "success" : "neutral"}>
+                {romanConfigured
+                  ? t(features.language, "connected")
+                  : t(features.language, "notConfigured")}
+              </Badge>
+            </div>
+            <Switch
+              label={t(features.language, "romanize")}
+              checked={lyricsPrefs.romanizeEnabled}
+              onChange={(checked) =>
+                void saveLyricsPrefs({
+                  ...lyricsPrefs,
+                  romanizeEnabled: checked,
+                })
+              }
+              size="sm"
+            />
+            <p className="ui-muted-note">{t(features.language, "kanaNote")}</p>
+            <TextInput
+              label={en ? "Romanization service URL (optional)" : "URL layanan romanisasi (opsional)"}
+              value={romanUrl}
+              onChange={(e) => setRomanUrl(e.currentTarget.value)}
+            />
+            <TextInput
+              label={en ? "Source language code" : "Kode bahasa sumber"}
+              value={romanLanguage}
+              onChange={(e) => setRomanLanguage(e.currentTarget.value)}
+            />
+            <PasswordInput
+              label={en ? "Romanization API key" : "API key romanisasi"}
+              value={romanKey}
+              onChange={(e) => setRomanKey(e.currentTarget.value)}
+              autoComplete="new-password"
+            />
+            <div className="ui-row-wrap">
+              <Button
+                size="xs"
+                variant="primary"
+                loading={lyricsSaving}
+                disabled={!romanUrl || !romanLanguage}
+                onClick={() => void saveRomanizationConfig(false)}
+              >
+                {en ? "Save romanization" : "Simpan romanisasi"}
+              </Button>
+              <Button
+                size="xs"
+                variant="subtle"
+                disabled={!romanConfigured || lyricsSaving}
+                onClick={() => void saveRomanizationConfig(true)}
+              >
+                {t(features.language, "clear")}
+              </Button>
+            </div>
+          </div>
+
+          <div className="ui-subpanel ui-stack-sm">
+            <div className="ui-row-between">
+              <strong className="ui-subheading">
+                {t(features.language, "translationSettings")}
+              </strong>
+              <Badge tone={translationConfigured ? "success" : "neutral"}>
+                {translationConfigured
+                  ? t(features.language, "connected")
+                  : t(features.language, "notConfigured")}
+              </Badge>
+            </div>
+            <Switch
+              label={t(features.language, "showTranslation")}
+              checked={lyricsPrefs.translationEnabled}
+              onChange={(checked) =>
+                void saveLyricsPrefs({
+                  ...lyricsPrefs,
+                  translationEnabled: checked,
+                })
+              }
+              size="sm"
+            />
+            <TextInput
+              label={t(features.language, "translationEndpoint")}
+              value={translationUrl}
+              onChange={(e) => setTranslationUrl(e.currentTarget.value)}
+            />
+            <Switch
+              label={t(features.language, "translationFollowUI")}
+              checked={translationTarget === "ui"}
+              onChange={(checked) =>
+                setTranslationTarget(checked ? "ui" : features.language || "id")
+              }
+              size="sm"
+            />
+            <TextInput
+              label={t(features.language, "targetLanguage")}
+              value={
+                translationTarget === "ui"
+                  ? features.language
+                  : translationTarget
+              }
+              disabled={translationTarget === "ui"}
+              onChange={(e) => setTranslationTarget(e.currentTarget.value)}
+            />
+            <PasswordInput
+              label={t(features.language, "apiKey")}
+              value={translationKey}
+              onChange={(e) => setTranslationKey(e.currentTarget.value)}
+              autoComplete="new-password"
+            />
+            <div className="ui-row-wrap">
+              <Button
+                size="xs"
+                variant="primary"
+                loading={lyricsSaving}
+                disabled={!translationUrl || !translationTarget}
+                onClick={() => void saveTranslationConfig(false)}
+              >
+                {t(features.language, "saveEndpoint")}
+              </Button>
+              <Button
+                size="xs"
+                variant="subtle"
+                disabled={!translationConfigured || lyricsSaving}
+                onClick={() => void saveTranslationConfig(true)}
+              >
+                {t(features.language, "clear")}
+              </Button>
+            </div>
+            <p className="ui-muted-note">
+              {t(features.language, "translateSource")}
+            </p>
+          </div>
+        </TabPanel>
+
         <TabPanel value="artwork">
           <ArtworkPanel
             item={current}
@@ -567,28 +1003,10 @@ export default function SettingsModal({
         </TabPanel>
 
         <TabPanel value="library-tools" className="ui-stack-md">
-          <div className="ui-subpanel ui-stack-xs">
-            <div className="ui-row-between">
-              <strong className="ui-subheading">
-                {t(features.language, "history")}
-              </strong>
-              <Button size="xs" variant="subtle" onClick={onClearSearchHistory}>
-                {t(features.language, "clearHistory")}
-              </Button>
-            </div>
-            {searchHistory.slice(0, 10).map((q, i) => (
-              <button
-                type="button"
-                key={`${q}-${i}`}
-                className="ui-history-row"
-                onClick={() => onSelectSearchHistory(q)}
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-
           <div className="ui-subpanel ui-stack-sm">
+            <strong className="ui-subheading">
+              {t(features.language, "cache")}
+            </strong>
             <p className="ui-text-sm">
               {t(features.language, "cacheAudio")}:{" "}
               {cacheInfo
@@ -611,9 +1029,6 @@ export default function SettingsModal({
                       ...cacheInfo!,
                       audio: { ...cacheInfo!.audio, usedBytes: 0 },
                     });
-                    void api<{ items: typeof cachedItems }>("cache/items").then(
-                      (v) => setCachedItems(v.items || []),
-                    );
                   })
                 }
               >
@@ -636,79 +1051,7 @@ export default function SettingsModal({
                 {t(features.language, "clearImages")}
               </Button>
             </div>
-
-            <strong className="ui-subheading">
-              {t(features.language, "cachedRenditions")}
-            </strong>
-            {cachedItems.length ? (
-              cachedItems.map((x) => (
-                <p className="ui-text-sm" key={`${x.id}-${x.itag}`}>
-                  {x.title} · {x.artist} · {(x.bytes / 1048576).toFixed(1)} MiB
-                  · {x.complete ? "Complete" : "Partial"}
-                </p>
-              ))
-            ) : (
-              <p className="ui-muted-note">
-                {t(features.language, "noCacheItems")}
-              </p>
-            )}
           </div>
-
-          <div className="ui-row-wrap">
-            <Button variant="primary" size="sm" onClick={onOpenReplayModal}>
-              {t(features.language, "openReplay")}
-            </Button>
-            <Button
-              variant="default"
-              size="sm"
-              onClick={async () => {
-                const backup = await api<unknown>("backup");
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(
-                  new Blob([JSON.stringify(backup, null, 2)], {
-                    type: "application/json",
-                  }),
-                );
-                a.download = "ytmd-backup.json";
-                a.click();
-                URL.revokeObjectURL(a.href);
-              }}
-            >
-              {t(features.language, "backup")}
-            </Button>
-          </div>
-
-          <TextInput
-            type="file"
-            accept="application/json"
-            label={t(features.language, "importBackup")}
-            onChange={(e) => {
-              const file = e.currentTarget.files?.[0];
-              if (!file) return;
-              if (file.size > 5 * 1024 * 1024) {
-                onFail(new Error(t(features.language, "backupTooLarge")));
-                return;
-              }
-              void file
-                .text()
-                .then((raw) => {
-                  const data: unknown = JSON.parse(raw);
-                  if (
-                    !data ||
-                    typeof data !== "object" ||
-                    !("version" in data) ||
-                    !("state" in data) ||
-                    !("listeningHistory" in data)
-                  ) {
-                    throw new Error(t(features.language, "invalidBackup"));
-                  }
-                  if (window.confirm(t(features.language, "restoreBackup"))) {
-                    return api("backup", data).then(() => location.reload());
-                  }
-                })
-                .catch(onFail);
-            }}
-          />
         </TabPanel>
 
         <TabPanel value="replay">

@@ -15,7 +15,6 @@ func TestBackupRejectsDuplicateListeningSessionsBeforeMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.recordSearch("fixture query")
 	e := store.ListeningEvent{SessionID: "fixture-session", TrackID: "fixture-track", Title: "Song", Artist: "Artist", StartedAt: time.Now().UTC(), DurationSeconds: 30}
 	if err = b.LocalHistory.Record(e); err != nil {
 		t.Fatal(err)
@@ -120,7 +119,6 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 	if w := request("PUT", "/api/artwork/signature", `{"baseUrl":"https://signature.example/api","apiKey":"signature-private-key"}`); w.Code != 200 {
 		t.Fatalf("configure signature API: %d %s", w.Code, w.Body.String())
 	}
-	b.recordSearch("saved query")
 	if err = b.LocalHistory.Record(store.ListeningEvent{SessionID: "session-a", TrackID: "track-a", Title: "Saved song", Artist: "Artist", StartedAt: time.Now().UTC(), DurationSeconds: 42}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,14 +139,16 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 	if err = json.Unmarshal(export.Body.Bytes(), &bundle); err != nil {
 		t.Fatal(err)
 	}
-	if bundle["artworkPreferences"] == nil || bundle["searchHistory"] == nil {
-		t.Fatal("backup omits artwork preferences or search history")
+	if bundle["artworkPreferences"] == nil {
+		t.Fatal("backup omits artwork preferences")
+	}
+	if bundle["searchHistory"] != nil {
+		t.Fatal("backup should not export search history")
 	}
 	setArtwork("spotify", false)
 	if w := request("PUT", "/api/artwork/signature", `{"baseUrl":"https://other.example/api","apiKey":"new-private-key"}`); w.Code != 200 {
 		t.Fatalf("change signature API: %d %s", w.Code, w.Body.String())
 	}
-	b.recordSearch("changed query")
 	importBody, _ := json.Marshal(bundle)
 	if w := request("POST", "/api/backup", string(importBody)); w.Code != 200 {
 		t.Fatalf("import: %d %s", w.Code, w.Body.String())
@@ -160,10 +160,6 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 	var retainedSecret string
 	if err = b.Store.LoadSecret("artwork-signature", &retainedSecret); err != nil || retainedSecret != "new-private-key" || !b.AppleMusic.Configured() {
 		t.Fatalf("backup changed or cleared provider secrets: %q %v", retainedSecret, err)
-	}
-	search := request("GET", "/api/search-history", "")
-	if search.Body.String() != `["saved query"]`+"\n" {
-		t.Fatalf("search history not restored: %s", search.Body.String())
 	}
 	listening := request("GET", "/api/listening", "")
 	if !strings.Contains(listening.Body.String(), "Saved song") {
@@ -182,9 +178,8 @@ func TestBackupRoundTripsArtworkAndSearchHistoryAndPreservesLegacyMissingGroups(
 		t.Fatalf("legacy import: %d %s", w.Code, w.Body.String())
 	}
 	art = request("GET", "/api/artwork/preferences", "")
-	search = request("GET", "/api/search-history", "")
-	if !strings.Contains(art.Body.String(), `"providers":["itunes"]`) || search.Body.String() != `["saved query"]`+"\n" {
-		t.Fatalf("legacy backup reset absent groups: artwork=%s search=%s", art.Body.String(), search.Body.String())
+	if !strings.Contains(art.Body.String(), `"providers":["itunes"]`) {
+		t.Fatalf("legacy backup reset absent groups: artwork=%s", art.Body.String())
 	}
 	var sidecar ArtworkPreferences
 	if err = b.Store.Read("artwork-preferences.json", &sidecar); err != nil || sidecar.Storefront != "gb" {

@@ -1,23 +1,38 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   AudioLines,
+  Bookmark,
   Disc3,
   Library,
   LogIn,
+  Pause,
   Play,
   RefreshCw,
   Search,
   Shuffle,
+  ThumbsUp,
+  Volume2,
 } from "lucide-react";
-import { Cover } from "./Cover";
+import { api } from "../api";
+import { Cover, resolveImageSrc } from "./Cover";
 import { AccountPins } from "../AccountPins";
 import { ShelfCarousel } from "../ShelfCarousel";
-import { Button, SegmentedControl, Select, Spinner, Tabs, TabsList, Tab } from "../ui";
+import {
+  Button,
+  SegmentedControl,
+  Select,
+  Spinner,
+  Tabs,
+  TabsList,
+  Tab,
+  toast,
+} from "../ui";
 import { time } from "../queue";
 import { t } from "../i18n";
 import type { NavView } from "./Sidebar";
 import type { Features, Item, Page, Shelf, Status } from "../types";
+import "./AlbumView.css";
 
 const isMusicVideo = (item: Item) =>
   /MUSIC_VIDEO_TYPE_(OMV|UGC)|official.?video|user.?generated.?video/i.test(
@@ -51,6 +66,11 @@ export type CatalogContentProps = {
   onSortChange: (sort: string) => void;
   onLayoutChange: (layout: string) => void;
   renderTrackMenu: (item: Item, index?: number) => React.ReactNode;
+  likes?: Record<string, boolean>;
+  onLike?: (item: Item) => void;
+  albumSaved?: Record<string, boolean>;
+  onChangeAlbum?: (item: Item, saved: boolean) => void;
+  onTogglePlay?: () => void;
 };
 
 export function CatalogContent({
@@ -80,10 +100,35 @@ export function CatalogContent({
   onSortChange,
   onLayoutChange,
   renderTrackMenu,
+  likes,
+  onLike,
+  albumSaved,
+  onChangeAlbum,
+  onTogglePlay,
 }: CatalogContentProps) {
   const isArtist =
     view.type === "browse" && (view.kind === "artist" || view.id?.startsWith("UC"));
-  const isCollection = view.type === "browse" && !isArtist;
+  const isAlbum =
+    view.type === "browse" &&
+    !isArtist &&
+    (view.kind === "album" || view.id?.startsWith("MPRE") || Boolean(page?.album));
+  const isCollection = view.type === "browse" && !isArtist && !isAlbum;
+
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [localLikes, setLocalLikes] = useState<Record<string, boolean>>({});
+  const [likeBusyId, setLikeBusyId] = useState<string>("");
+  const [localAlbumSaved, setLocalAlbumSaved] = useState<boolean | undefined>(
+    undefined,
+  );
+  const [albumSaveBusy, setAlbumSaveBusy] = useState(false);
+
+  useEffect(() => {
+    setDescExpanded(false);
+    setLocalLikes({});
+    setLikeBusyId("");
+    setLocalAlbumSaved(undefined);
+    setAlbumSaveBusy(false);
+  }, [view.id, view.type, accountGeneration]);
 
   function visibleCatalogItems(items: Item[]) {
     const visible = items.filter(
@@ -214,9 +259,495 @@ export function CatalogContent({
     ));
   }
 
+  function formatAlbumDuration(totalSeconds: number, en: boolean): string {
+    if (totalSeconds <= 0) return "";
+    const mins = Math.floor(totalSeconds / 60);
+    if (mins < 1) return en ? `${totalSeconds} sec` : `${totalSeconds} dtk`;
+    if (mins < 60) {
+      return en
+        ? `${mins} ${mins === 1 ? "minute" : "minutes"}`
+        : `${mins} menit`;
+    }
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    if (rem === 0) {
+      return en
+        ? `${hours} ${hours === 1 ? "hour" : "hours"}`
+        : `${hours} jam`;
+    }
+    return en ? `${hours} hr ${rem} min` : `${hours} jam ${rem} mnt`;
+  }
+
+  function renderAlbumView(activePage: Page) {
+    const en = features.language === "en";
+    const meta = activePage.album;
+    const primaryShelf = activePage.shelves.find((s) =>
+      s.items.some((it) => it.kind === "song"),
+    );
+    const rawTracks = primaryShelf
+      ? primaryShelf.items.filter((it) => it.kind === "song")
+      : activePage.items.filter((it) => it.kind === "song");
+    const tracks = visibleCatalogItems(rawTracks);
+    const extraShelves = activePage.shelves.filter(
+      (s) => s !== primaryShelf && (s.items.length > 0 || Boolean(s.browseId)),
+    );
+
+    const albumTitle = meta?.title || activePage.title || view.title;
+    const albumArtist =
+      meta?.artist || tracks.find((it) => it.artist)?.artist || "";
+    const albumArtistBrowseId = meta?.artistBrowseId || "";
+    const albumArtistAvatar = resolveImageSrc(meta?.artistAvatar);
+    const albumCover =
+      meta?.thumbnail || tracks.find((it) => it.thumbnail)?.thumbnail || "";
+    const albumBrowseId =
+      meta?.browseId || (view.id?.startsWith("MPRE") ? view.id : "");
+    const albumPlaylistId =
+      meta?.playlistId || tracks.find((it) => it.playlistId)?.playlistId || "";
+    const albumKey = albumBrowseId || albumPlaylistId || view.id || albumTitle;
+
+    const totalSec = tracks.reduce((sum, it) => sum + (it.duration || 0), 0);
+    const trackCount = meta?.trackCount || tracks.length;
+    const line1 =
+      meta?.subtitle ||
+      [meta?.type || "Album", meta?.year].filter(Boolean).join(" · ");
+    const line2 =
+      meta?.secondSubtitle ||
+      [
+        trackCount > 0
+          ? en
+            ? `${trackCount} ${trackCount === 1 ? "song" : "songs"}`
+            : `${trackCount} lagu`
+          : "",
+        meta?.durationText || formatAlbumDuration(totalSec, en),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+    const albumItem: Item = {
+      id: albumBrowseId || albumKey,
+      browseId: albumBrowseId || undefined,
+      playlistId: albumPlaylistId || undefined,
+      title: albumTitle,
+      artist: albumArtist,
+      thumbnail: albumCover || undefined,
+      duration: totalSec,
+      kind: "album",
+      year: meta?.year,
+      librarySaved: meta?.librarySaved,
+    };
+
+    const isSaved =
+      localAlbumSaved ??
+      (albumKey in (albumSaved || {}) ? albumSaved![albumKey] : undefined) ??
+      meta?.librarySaved ??
+      false;
+
+    const currentInAlbum = Boolean(
+      current && tracks.some((tr) => tr.id === current.id),
+    );
+    const isAlbumPlaying = currentInAlbum && playing;
+    const backdropSrc = resolveImageSrc(albumCover);
+    const description = (meta?.description || "").trim();
+    const canToggleSave =
+      Boolean(status?.google.connected) &&
+      !accountSwitching &&
+      Boolean(albumBrowseId || albumPlaylistId);
+
+    async function handleToggleAlbumSave() {
+      if (!status?.google.connected) {
+        onOpenLogin();
+        return;
+      }
+      if (!canToggleSave || albumSaveBusy) return;
+      const targetSaved = !isSaved;
+      if (onChangeAlbum) {
+        onChangeAlbum(albumItem, targetSaved);
+        return;
+      }
+      setAlbumSaveBusy(true);
+      try {
+        const res = await api<{
+          accepted: boolean;
+          confirmed: boolean;
+          saved?: boolean;
+        }>("album/library", {
+          ...(albumPlaylistId ? { playlistId: albumPlaylistId } : {}),
+          ...(albumBrowseId ? { browseId: albumBrowseId } : {}),
+          saved: targetSaved,
+        });
+        if (res.confirmed && typeof res.saved === "boolean") {
+          setLocalAlbumSaved(res.saved);
+          toast.show({
+            message: t(
+              features.language,
+              res.saved ? "albumSaved" : "albumRemoved",
+            ),
+            tone: "neutral",
+          });
+        } else {
+          toast.show({
+            message: t(features.language, "albumUnconfirmed"),
+            tone: "warning",
+          });
+        }
+      } catch (err) {
+        toast.show({
+          message:
+            err instanceof Error
+              ? err.message
+              : t(features.language, "albumUnconfirmed"),
+          tone: "danger",
+        });
+      } finally {
+        setAlbumSaveBusy(false);
+      }
+    }
+
+    async function handleTrackLike(item: Item, currentlyLiked: boolean) {
+      if (!status?.google.connected) {
+        onOpenLogin();
+        return;
+      }
+      if (onLike) {
+        onLike(item);
+        return;
+      }
+      if (likeBusyId === item.id) return;
+      const nextLiked = !currentlyLiked;
+      setLikeBusyId(item.id);
+      setLocalLikes((prev) => ({ ...prev, [item.id]: nextLiked }));
+      try {
+        await api("like", { id: item.id, liked: nextLiked });
+        toast.show({
+          message: nextLiked
+            ? en
+              ? "Added to liked songs"
+              : "Lagu disukai di akun Google"
+            : en
+              ? "Removed from liked songs"
+              : "Like dihapus",
+          tone: "neutral",
+        });
+      } catch (err) {
+        setLocalLikes((prev) => ({ ...prev, [item.id]: currentlyLiked }));
+        toast.show({
+          message:
+            err instanceof Error
+              ? err.message
+              : en
+                ? "Failed to update like status"
+                : "Gagal mengubah status suka",
+          tone: "danger",
+        });
+      } finally {
+        setLikeBusyId("");
+      }
+    }
+
+    return (
+      <section className="album-view" aria-label={albumTitle}>
+        {backdropSrc && (
+          <div className="album-backdrop" aria-hidden="true">
+            <div
+              className="album-backdrop-image"
+              style={{ backgroundImage: `url("${backdropSrc}")` }}
+            />
+          </div>
+        )}
+
+        <div className="album-layout">
+          <aside className="album-hero">
+            {albumArtist &&
+              (albumArtistBrowseId ? (
+                <button
+                  type="button"
+                  className="album-artist-row"
+                  onClick={() =>
+                    onBegin(
+                      {
+                        id: albumArtistBrowseId,
+                        browseId: albumArtistBrowseId,
+                        title: albumArtist,
+                        artist: albumArtist,
+                        duration: 0,
+                        kind: "artist",
+                      },
+                      [],
+                    )
+                  }
+                >
+                  {albumArtistAvatar && (
+                    <img
+                      className="album-artist-avatar"
+                      src={albumArtistAvatar}
+                      alt=""
+                      width={24}
+                      height={24}
+                      referrerPolicy="same-origin"
+                    />
+                  )}
+                  <span className="album-artist-name">{albumArtist}</span>
+                </button>
+              ) : (
+                <div className="album-artist-row">
+                  {albumArtistAvatar && (
+                    <img
+                      className="album-artist-avatar"
+                      src={albumArtistAvatar}
+                      alt=""
+                      width={24}
+                      height={24}
+                      referrerPolicy="same-origin"
+                    />
+                  )}
+                  <span className="album-artist-name">{albumArtist}</span>
+                </div>
+              ))}
+
+            <div className="album-cover-frame">
+              <Cover
+                item={albumItem}
+                srcOverride={albumCover}
+                size={544}
+                priority
+                className="album-cover-img"
+              />
+            </div>
+
+            <h1 className="album-title">{albumTitle}</h1>
+
+            <div className="album-meta">
+              {line1 && <span>{line1}</span>}
+              {line2 && <span>{line2}</span>}
+            </div>
+
+            {description && (
+              <div className="album-description-wrap">
+                <p
+                  className={`album-description ${!descExpanded ? "is-clamped" : ""}`}
+                >
+                  {description}
+                </p>
+                {description.length > 110 && (
+                  <button
+                    type="button"
+                    className="album-description-toggle"
+                    onClick={() => setDescExpanded((v) => !v)}
+                  >
+                    {descExpanded
+                      ? en
+                        ? "Less"
+                        : "Lebih sedikit"
+                      : en
+                        ? "More"
+                        : "Selengkapnya"}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="album-actions">
+              <button
+                type="button"
+                className={`album-circle-btn ${isSaved ? "is-saved" : ""}`}
+                aria-label={t(
+                  features.language,
+                  isSaved ? "removeAlbum" : "saveAlbum",
+                )}
+                aria-pressed={isSaved}
+                title={t(
+                  features.language,
+                  isSaved ? "removeAlbum" : "saveAlbum",
+                )}
+                disabled={
+                  albumSaveBusy ||
+                  busy === "album-library" ||
+                  (Boolean(status?.google.connected) && !canToggleSave)
+                }
+                onClick={() => void handleToggleAlbumSave()}
+              >
+                <Bookmark
+                  size={19}
+                  fill={isSaved ? "currentColor" : "none"}
+                />
+              </button>
+
+              <button
+                type="button"
+                className="album-play-btn"
+                aria-label={
+                  isAlbumPlaying
+                    ? t(features.language, "pause")
+                    : t(features.language, "play")
+                }
+                disabled={!tracks.length}
+                onClick={() => {
+                  if (!tracks.length) return;
+                  if (currentInAlbum && onTogglePlay) {
+                    onTogglePlay();
+                    return;
+                  }
+                  onBegin(tracks[0], tracks);
+                }}
+              >
+                {isAlbumPlaying ? (
+                  <Pause size={24} fill="currentColor" />
+                ) : (
+                  <Play size={24} fill="currentColor" style={{ marginLeft: 2 }} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="album-circle-btn"
+                aria-label={en ? "Shuffle" : "Putar acak"}
+                title={en ? "Shuffle" : "Putar acak"}
+                disabled={!tracks.length}
+                onClick={() => {
+                  if (tracks.length) onBegin(tracks[0], tracks, true);
+                }}
+              >
+                <Shuffle size={18} />
+              </button>
+
+              {albumBrowseId && (
+                <div className="album-menu-slot">
+                  {renderTrackMenu(albumItem)}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <div className="album-tracks" role="list">
+            {tracks.map((item, i) => {
+              const isCurrent = current?.id === item.id;
+              const isTrackLiked =
+                item.id in (likes || {})
+                  ? Boolean(likes![item.id])
+                  : item.id in localLikes
+                    ? localLikes[item.id]
+                    : Boolean(item.liked);
+              const showArtist =
+                Boolean(item.artist) &&
+                item.artist.toLowerCase() !== albumArtist.toLowerCase();
+              const subText = [
+                showArtist ? item.artist : "",
+                item.plays || "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+
+              return (
+                <div
+                  key={`${item.id}-${i}`}
+                  role="listitem"
+                  className={`album-track-row ${isCurrent ? "is-current" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="album-track-index"
+                    aria-label={`${en ? "Play" : "Putar"} ${item.title}`}
+                    onClick={() => onBegin(item, tracks)}
+                  >
+                    {isCurrent && playing ? (
+                      <Volume2 size={17} />
+                    ) : (
+                      <>
+                        <span className="album-track-num">{i + 1}</span>
+                        <span className="album-track-play-icon">
+                          <Play size={14} fill="currentColor" />
+                        </span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="album-track-main"
+                    onClick={() => onBegin(item, tracks)}
+                  >
+                    <strong className="album-track-title">{item.title}</strong>
+                    {subText && (
+                      <small className="album-track-sub">{subText}</small>
+                    )}
+                  </button>
+
+                  <div className="album-track-end">
+                    <button
+                      type="button"
+                      className={`album-like-btn ${isTrackLiked ? "is-liked" : ""}`}
+                      aria-label={
+                        isTrackLiked
+                          ? en
+                            ? `Unlike ${item.title}`
+                            : `Hapus suka ${item.title}`
+                          : en
+                            ? `Like ${item.title}`
+                            : `Sukai ${item.title}`
+                      }
+                      aria-pressed={isTrackLiked}
+                      disabled={likeBusyId === item.id}
+                      onClick={() => void handleTrackLike(item, isTrackLiked)}
+                    >
+                      <ThumbsUp
+                        size={16}
+                        fill={isTrackLiked ? "currentColor" : "none"}
+                      />
+                    </button>
+
+                    <span className="album-track-duration">
+                      {item.duration ? time(item.duration) : "—"}
+                    </span>
+
+                    <div className="album-track-menu">
+                      {renderTrackMenu(item)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {extraShelves.length > 0 && (
+          <div className="album-extra-shelves">
+            {extraShelves.map((shelf, index) => {
+              const visibleItems = visibleCatalogItems(shelf.items);
+              if (!visibleItems.length && !shelf.browseId) return null;
+              return (
+                <section
+                  className="music-section"
+                  key={`${shelf.title}-${index}`}
+                >
+                  <div className="section-heading">
+                    <h2>{shelf.title}</h2>
+                    <span>{visibleItems.length}</span>
+                    {shelf.browseId && (
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        aria-label={`Lihat semua ${shelf.title}`}
+                        onClick={() => onBrowseShelf(shelf)}
+                      >
+                        {en ? "See all" : "Lihat semua"}
+                      </Button>
+                    )}
+                  </div>
+                  <div className="music-grid">
+                    {renderCards(visibleItems, visibleItems)}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <>
-      {view.type !== "home" && (
+      {view.type !== "home" && !isAlbum && (
         <div className="page-heading">
           <div>
             <span className="editorial-page-kicker">
@@ -363,15 +894,31 @@ export function CatalogContent({
       )}
 
       {loading ? (
-        <div className="loading-state">
-          <Spinner size={18} />
-          <span className="ui-muted-note">Mengambil musik…</span>
-          <div className="skeleton-row">
-            {[0, 1, 2, 3].map((n) => (
-              <div className="skeleton-cover" key={n} />
-            ))}
+        isAlbum ? (
+          <div className="album-skeleton" aria-busy="true">
+            <div className="album-skeleton-hero">
+              <div className="album-skeleton-line" style={{ width: 120 }} />
+              <div className="album-skeleton-cover" />
+              <div className="album-skeleton-line" style={{ width: 180, height: 22 }} />
+              <div className="album-skeleton-line" style={{ width: 140 }} />
+            </div>
+            <div className="album-skeleton-tracks">
+              {[0, 1, 2, 3, 4, 5].map((n) => (
+                <div className="album-skeleton-row" key={n} />
+              ))}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="loading-state">
+            <Spinner size={18} />
+            <span className="ui-muted-note">Mengambil musik…</span>
+            <div className="skeleton-row">
+              {[0, 1, 2, 3].map((n) => (
+                <div className="skeleton-cover" key={n} />
+              ))}
+            </div>
+          </div>
+        )
       ) : pageError ? (
         <div className="empty-state">
           <AlertCircle size={36} strokeWidth={1.3} />
@@ -415,6 +962,8 @@ export function CatalogContent({
             Muat ulang
           </Button>
         </div>
+      ) : page && isAlbum ? (
+        renderAlbumView(page)
       ) : page &&
         (view.type === "search" ||
           isCollection ||

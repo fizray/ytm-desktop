@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"strings"
 )
 
 func (b *Backend) persistArtworkFeatures(f Features) error {
@@ -39,20 +38,6 @@ func (p ArtworkPreferences) Validate() error {
 	f := DefaultFeatures()
 	p.apply(&f)
 	return f.Validate()
-}
-func validateSearchHistory(values []string) error {
-	if len(values) > 50 {
-		return errors.New("search history exceeds 50 entries")
-	}
-	seen := map[string]bool{}
-	for _, v := range values {
-		key := strings.ToLower(strings.TrimSpace(v))
-		if key == "" || len(v) > 300 || seen[key] {
-			return errors.New("invalid search history")
-		}
-		seen[key] = true
-	}
-	return nil
 }
 func cloneBoolMap(source map[string]bool) map[string]bool {
 	out := make(map[string]bool, len(source))

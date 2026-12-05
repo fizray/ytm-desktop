@@ -44,11 +44,23 @@ func duration(s string) int {
 }
 func thumbnail(v any) string {
 	var found string
+	bestWidth := -1
 	walk(v, func(m map[string]any) bool {
 		if a := arr(m["thumbnails"]); len(a) > 0 {
 			for _, t := range a {
-				u := str(object(t)["url"])
-				if strings.HasPrefix(u, "https://") {
+				tm := object(t)
+				u := str(tm["url"])
+				if !strings.HasPrefix(u, "https://") {
+					continue
+				}
+				w := 0
+				if wf, ok := tm["width"].(float64); ok {
+					w = int(wf)
+				} else if wi, ok := tm["width"].(int); ok {
+					w = wi
+				}
+				if w >= bestWidth {
+					bestWidth = w
 					found = u
 				}
 			}
@@ -130,19 +142,28 @@ func parseItem(v any, responsive bool) model.Item {
 			}
 		}
 		for _, node := range metadataNodes {
+			colText := strings.TrimSpace(text(node))
+			hasEntityLink := false
 			for _, rawRun := range arr(object(node)["runs"]) {
 				run := object(rawRun)
 				_, _, _, pageType := endpoint(run["navigationEndpoint"])
 				if strings.Contains(pageType, "ARTIST") {
 					artists = append(artists, str(run["text"]))
+					hasEntityLink = true
 				}
 				if strings.Contains(pageType, "ALBUM") {
 					item.Album = str(run["text"])
+					hasEntityLink = true
 				}
+			}
+			if !hasEntityLink && item.Plays == "" && isPlayCountLabel(colText) {
+				item.Plays = colText
 			}
 		}
 		if len(artists) > 0 {
 			item.Artist = strings.Join(artists, ", ")
+		} else if isPlayCountLabel(item.Artist) {
+			item.Artist = ""
 		} else {
 			item = model.NormalizeItem(item)
 			item.Artist = strings.TrimSpace(strings.Split(strings.ReplaceAll(item.Artist, " · ", " • "), " • ")[0])
@@ -226,6 +247,17 @@ func ParseLikeStatus(v any) (liked, known bool) {
 			status := str(nested(toggle, "defaultServiceEndpoint", "likeEndpoint", "status"))
 			if status == "LIKE" || status == "INDIFFERENT" {
 				liked, known = status == "INDIFFERENT", true
+				return true
+			}
+		}
+		if toggle := object(m["toggleButtonRenderer"]); len(toggle) > 0 {
+			status := str(nested(toggle, "defaultServiceEndpoint", "likeEndpoint", "status"))
+			if status == "LIKE" || status == "INDIFFERENT" {
+				if isToggled, ok := toggle["isToggled"].(bool); ok {
+					liked, known = isToggled, true
+				} else {
+					liked, known = status == "INDIFFERENT", true
+				}
 				return true
 			}
 		}
@@ -347,7 +379,16 @@ func ParsePage(data any, title string, personal bool) model.Page {
 	p.Editable = caps.Editable
 	p.CanReorder = caps.CanReorder
 	p.CanDelete = caps.CanDelete
+	if album := ParseAlbumHeader(data, "", false); album != nil {
+		p.Album = album
+		ApplyAlbumMetadata(&p)
+	}
 	return p
+}
+
+func isPlayCountLabel(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return lower != "" && (strings.Contains(lower, " plays") || strings.HasSuffix(lower, " play") || strings.Contains(lower, " diputar") || strings.Contains(lower, " kali diputar"))
 }
 
 func ParseAccount(data any) string {

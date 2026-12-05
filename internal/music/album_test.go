@@ -140,3 +140,119 @@ func TestPlaylistPageCapabilitiesOwnedReadOnlyAndScoped(t *testing.T) {
 		t.Fatalf("album page unexpectedly got playlist capabilities: %+v", albumPage)
 	}
 }
+
+func TestAlbumPageParsesTwoColumnHeaderAndEnrichesTracks(t *testing.T) {
+	const fixture = `{
+		"contents": {
+			"twoColumnBrowseResultsRenderer": {
+				"tabs": [{
+					"tabRenderer": {
+						"content": {
+							"sectionListRenderer": {
+								"contents": [{
+									"musicResponsiveHeaderRenderer": {
+										"title": {"runs": [{"text": "Crush"}]},
+										"subtitle": {"runs": [{"text": "Album"}, {"text": " • "}, {"text": "2019"}]},
+										"secondSubtitle": {"runs": [{"text": "2 songs"}, {"text": " • "}, {"text": "9 minutes"}]},
+										"straplineTextOne": {"runs": [{"text": "Floating Points", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCHLmGIlqt6qD8JlWIlWhs0A", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}}]},
+										"straplineThumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://lh3.googleusercontent.com/avatar=w60-h60", "width": 60}, {"url": "https://lh3.googleusercontent.com/avatar=w226-h226", "width": 226}]}}},
+										"thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://yt3.googleusercontent.com/cover=w544-h544", "width": 544}, {"url": "https://yt3.googleusercontent.com/cover=w120-h120", "width": 120}]}}},
+										"description": {"musicDescriptionShelfRenderer": {"description": {"runs": [{"text": "Crush is the second studio album by Sam Shepherd."}]}}},
+										"buttons": [
+											{"toggleButtonRenderer": {"isToggled": true, "defaultServiceEndpoint": {"likeEndpoint": {"status": "INDIFFERENT", "target": {"playlistId": "OLAK5uy_crush"}}}}},
+											{"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchPlaylistEndpoint": {"playlistId": "OLAK5uy_crush"}}}}
+										]
+									}
+								}]
+							}
+						}
+					}
+				}],
+				"secondaryContents": {
+					"sectionListRenderer": {
+						"contents": [
+							{
+								"musicShelfRenderer": {
+									"contents": [
+										{
+											"musicResponsiveListItemRenderer": {
+												"flexColumns": [
+													{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Falaise", "navigationEndpoint": {"watchEndpoint": {"videoId": "xJfpOgQcq9I"}}}]}}},
+													{"musicResponsiveListItemFlexColumnRenderer": {"text": {}}},
+													{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "553K plays"}]}}}
+												],
+												"fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "3:55"}]}}}],
+												"menu": {"menuRenderer": {"items": [{"toggleMenuServiceItemRenderer": {"defaultServiceEndpoint": {"likeEndpoint": {"status": "INDIFFERENT", "target": {"videoId": "xJfpOgQcq9I"}}}}}]}}
+											}
+										},
+										{
+											"musicResponsiveListItemRenderer": {
+												"flexColumns": [
+													{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Last Bloom", "navigationEndpoint": {"watchEndpoint": {"videoId": "yKfpOgQcq9J"}}}]}}},
+													{"musicResponsiveListItemFlexColumnRenderer": {"text": {}}},
+													{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "1.1M plays"}]}}}
+												],
+												"fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "5:54"}]}}}],
+												"menu": {"menuRenderer": {"items": [{"toggleMenuServiceItemRenderer": {"defaultServiceEndpoint": {"likeEndpoint": {"status": "LIKE", "target": {"videoId": "yKfpOgQcq9J"}}}}}]}}
+											}
+										}
+									]
+								}
+							},
+							{
+								"musicCarouselShelfRenderer": {
+									"header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Other versions"}]}}},
+									"contents": [
+										{
+											"musicTwoRowItemRenderer": {
+												"title": {"runs": [{"text": "Crush (Deluxe)"}]},
+												"subtitle": {"runs": [{"text": "Album • 2020"}]},
+												"thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://yt3.googleusercontent.com/other=w544-h544", "width": 544}]}}},
+												"navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_other", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}}
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				}
+			}
+		}
+	}`
+	var raw any
+	if err := json.Unmarshal([]byte(fixture), &raw); err != nil {
+		t.Fatal(err)
+	}
+	page := ParsePage(raw, "Pilihan musik", true)
+	EnsureAlbumBrowseMetadata(&page, raw, "MPREb_rUHtbYue3u3")
+
+	if page.Title != "Crush" || page.Album == nil {
+		t.Fatalf("missing album metadata: %+v", page)
+	}
+	a := page.Album
+	if a.Title != "Crush" || a.Artist != "Floating Points" || a.ArtistBrowseID != "UCHLmGIlqt6qD8JlWIlWhs0A" ||
+		a.ArtistAvatar != "https://lh3.googleusercontent.com/avatar=w226-h226" ||
+		a.Thumbnail != "https://yt3.googleusercontent.com/cover=w544-h544" ||
+		a.Type != "Album" || a.Year != 2019 || a.TrackCount != 2 || a.DurationText != "9 minutes" ||
+		a.PlaylistID != "OLAK5uy_crush" || a.BrowseID != "MPREb_rUHtbYue3u3" ||
+		a.LibrarySaved == nil || !*a.LibrarySaved ||
+		!strings.Contains(a.Description, "Sam Shepherd") {
+		t.Fatalf("album header incomplete: %+v", a)
+	}
+	if len(page.Shelves) != 2 || len(page.Shelves[0].Items) != 2 {
+		t.Fatalf("expected 2 shelves with 2 tracks, got %+v", page.Shelves)
+	}
+	t0 := page.Shelves[0].Items[0]
+	if t0.Thumbnail != a.Thumbnail || t0.Artist != "Floating Points" || t0.Album != "Crush" || t0.Year != 2019 || t0.Plays != "553K plays" || !t0.Liked || t0.Duration != 235 {
+		t.Fatalf("track 0 not enriched: %+v", t0)
+	}
+	t1 := page.Shelves[0].Items[1]
+	if t1.Thumbnail != a.Thumbnail || t1.Artist != "Floating Points" || t1.Plays != "1.1M plays" || t1.Liked {
+		t.Fatalf("track 1 not enriched: %+v", t1)
+	}
+	other := page.Shelves[1].Items[0]
+	if other.Thumbnail != "https://yt3.googleusercontent.com/other=w544-h544" {
+		t.Fatalf("secondary shelf item thumbnail overwritten: %+v", other)
+	}
+}

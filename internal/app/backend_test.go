@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -256,15 +258,15 @@ func TestAPIRejectsCrossOriginAndKeepsSecretsPrivate(t *testing.T) {
 	}
 }
 
-func TestStatusAutoMeteredAndPreferencesPreserveMeteredMode(t *testing.T) {
-	prevDetect := detectAutoMetered
-	detectAutoMetered = func() bool { return true }
-	t.Cleanup(func() { detectAutoMetered = prevDetect })
-
-	b, err := New(t.TempDir())
+func TestStatusOmitsAutoMeteredAndSearchDoesNotPersistHistory(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.Music.HTTP = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"contents":[]}`)), Header: make(http.Header)}, nil
+	})}
 	h := b.Handler(nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
@@ -274,30 +276,27 @@ func TestStatusAutoMeteredAndPreferencesPreserveMeteredMode(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", w.Code, w.Body.String())
 	}
-	var status struct {
-		AutoMetered bool `json:"autoMetered"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || !status.AutoMetered {
-		t.Fatalf("expected autoMetered=true in /api/status, got %s (%v)", w.Body.String(), err)
+	if strings.Contains(w.Body.String(), "autoMetered") {
+		t.Fatalf("expected /api/status to omit autoMetered, got %s", w.Body.String())
 	}
 
-	b.mu.Lock()
-	b.Features.ArtworkMeteredMode = "unmetered"
-	b.mu.Unlock()
+	sreq := httptest.NewRequest(http.MethodGet, "/api/search?q=floating+points", nil)
+	sreq.Header.Set("X-YTM-Client", "desktop")
+	sw := httptest.NewRecorder()
+	h.ServeHTTP(sw, sreq)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("search failed: %d %s", sw.Code, sw.Body.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "search-history.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("search should not create search-history.json, statErr=%v", statErr)
+	}
 
-	put := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(`{"version":1,"hiddenShelves":[],"theme":"system","font":"system","playerMode":"full","language":"id","musicOnly":true,"audioCacheBytes":536870912,"imageCacheBytes":134217728}`))
-	put.Header.Set("X-YTM-Client", "desktop")
-	pw := httptest.NewRecorder()
-	h.ServeHTTP(pw, put)
-	if pw.Code != http.StatusOK {
-		t.Fatalf("PUT /api/preferences = %d (%s)", pw.Code, pw.Body.String())
-	}
-	var prefs Features
-	if err := json.Unmarshal(pw.Body.Bytes(), &prefs); err != nil {
-		t.Fatal(err)
-	}
-	if prefs.ArtworkMeteredMode != "unmetered" {
-		t.Fatalf("omitted artworkMeteredMode was not preserved: got %q, want %q", prefs.ArtworkMeteredMode, "unmetered")
+	hreq := httptest.NewRequest(http.MethodGet, "/api/search-history", nil)
+	hreq.Header.Set("X-YTM-Client", "desktop")
+	hw := httptest.NewRecorder()
+	h.ServeHTTP(hw, hreq)
+	if hw.Code != http.StatusNotFound {
+		t.Fatalf("expected /api/search-history to be removed (404), got %d", hw.Code)
 	}
 }
 
