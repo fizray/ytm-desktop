@@ -66,7 +66,32 @@ func main() {
 	}
 	desktop := application.New(application.Options{Name: "ytmd", Description: "Personal music workspace", Windows: winOptions, OnShutdown: cancel, Assets: application.AssetOptions{Handler: b.Handler(application.BundledAssetFileServer(assets))}})
 	b.Quit = desktop.Quit
-	window := desktop.Window.NewWithOptions(application.WebviewWindowOptions{Title: "ytmd", Width: 1440, Height: 940, MinWidth: 880, MinHeight: 640, URL: "/", BackgroundColour: application.NewRGB(20, 20, 22)})
+	window := desktop.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "ytmd",
+		Width:            1440,
+		Height:           940,
+		MinWidth:         880,
+		MinHeight:        640,
+		URL:              "/",
+		Frameless:        true,
+		BackgroundColour: application.NewRGB(18, 19, 22),
+		Windows: application.WindowsWindow{
+			Theme:                  application.Dark,
+			NonClientRegionSupport: true,
+		},
+	})
+	b.Window = &app.WindowControls{
+		Minimise:       func() { window.Minimise() },
+		ToggleMaximise: func() { window.ToggleMaximise() },
+		Close:          func() { window.Hide() },
+		IsMaximised:    func() bool { return window.IsMaximised() },
+	}
+	emitWindowState := func(maximized bool) {
+		window.ExecJS(fmt.Sprintf("window.dispatchEvent(new CustomEvent('ytm-window-state',{detail:{maximized:%t}}))", maximized))
+	}
+	window.OnWindowEvent(events.Common.WindowMaximise, func(*application.WindowEvent) { emitWindowState(true) })
+	window.OnWindowEvent(events.Common.WindowUnMaximise, func(*application.WindowEvent) { emitWindowState(false) })
+	window.OnWindowEvent(events.Common.WindowRestore, func(*application.WindowEvent) { emitWindowState(window.IsMaximised()) })
 	b.NativeMedia = winmedia.New()
 	desktop.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		b.NativeMedia.Attach(ctx, func(action string) {

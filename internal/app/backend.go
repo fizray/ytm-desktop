@@ -28,6 +28,13 @@ import (
 	"ytmusic-desktop/internal/winmedia"
 )
 
+type WindowControls struct {
+	Minimise       func()
+	ToggleMaximise func()
+	Close          func()
+	IsMaximised    func() bool
+}
+
 type Backend struct {
 	Store             *store.Store
 	Music             *music.Client
@@ -53,6 +60,7 @@ type Backend struct {
 	play              *playSession
 	authMu            sync.Mutex
 	Quit              func()
+	Window            *WindowControls
 	NativeMedia       *winmedia.Bridge
 	NativeAudio       nativeAudioController
 }
@@ -480,6 +488,30 @@ func (b *Backend) Handler(assets http.Handler) http.Handler {
 		}
 		if b.NativeMedia != nil {
 			b.NativeMedia.Update(s)
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/window/state", func(w http.ResponseWriter, r *http.Request) {
+		desktop := b.Window != nil
+		maximized := desktop && b.Window.IsMaximised != nil && b.Window.IsMaximised()
+		jsonOut(w, map[string]bool{"desktop": desktop, "maximized": maximized})
+	})
+	mux.HandleFunc("POST /api/window/minimize", func(w http.ResponseWriter, r *http.Request) {
+		if b.Window != nil && b.Window.Minimise != nil {
+			b.Window.Minimise()
+		}
+		jsonOut(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/window/toggle-maximize", func(w http.ResponseWriter, r *http.Request) {
+		if b.Window != nil && b.Window.ToggleMaximise != nil {
+			b.Window.ToggleMaximise()
+		}
+		maximized := b.Window != nil && b.Window.IsMaximised != nil && b.Window.IsMaximised()
+		jsonOut(w, map[string]bool{"ok": true, "maximized": maximized})
+	})
+	mux.HandleFunc("POST /api/window/close", func(w http.ResponseWriter, r *http.Request) {
+		if b.Window != nil && b.Window.Close != nil {
+			b.Window.Close()
 		}
 		jsonOut(w, map[string]bool{"ok": true})
 	})

@@ -304,6 +304,9 @@ async function installEditorialFixture(
         },
       });
     }
+    if (pathname === "window/state") {
+      return route.fulfill({ json: { desktop: true, maximized: false } });
+    }
     if (pathname === "search-history") return route.fulfill({ json: ["Nils Frahm", "Sakamoto"] });
     if (pathname === "like") return route.fulfill({ json: { known: true, liked: true } });
     if (pathname === "cache") {
@@ -459,6 +462,48 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   expect(barAudit.topbarBlur).toBe("none");
   expect(barAudit.hasExclusiveSwitchInBar).toBe(false);
 
+  // Verify custom frameless titlebar, seamless topbar/sidebar at rest, and spacious borderless cards
+  const chromeAudit = await page.evaluate(() => {
+    const titlebar = document.querySelector(".window-titlebar")!;
+    const titleRect = titlebar.getBoundingClientRect();
+    const titleStyle = getComputedStyle(titlebar);
+    const topbar = document.querySelector(".topbar")!;
+    const topbarStyle = getComputedStyle(topbar);
+    const sidebar = document.querySelector(".sidebar")!;
+    const sidebarStyle = getComputedStyle(sidebar);
+    const card = document.querySelector(".music-card")!;
+    const cardStyle = getComputedStyle(card);
+    const track = document.querySelector(".shelf-track")!;
+    const trackStyle = getComputedStyle(track);
+    return {
+      titleTop: Math.round(titleRect.top),
+      titleHeight: Math.round(titleRect.height),
+      titleBg: titleStyle.backgroundColor,
+      topbarBg: topbarStyle.backgroundColor,
+      topbarBorderBottom: topbarStyle.borderBottomColor,
+      sidebarBg: sidebarStyle.backgroundColor,
+      sidebarBorderRight: sidebarStyle.borderRightColor,
+      cardBorderTopWidth: cardStyle.borderTopWidth,
+      cardPaddingTop: cardStyle.paddingTop,
+      cardWidth: Math.round(card.getBoundingClientRect().width),
+      shelfGap: parseFloat(trackStyle.columnGap || "0"),
+    };
+  });
+  expect(chromeAudit.titleTop).toBe(0);
+  expect(chromeAudit.titleHeight).toBe(32);
+  expect(chromeAudit.titleBg).toBe("rgba(0, 0, 0, 0)");
+  await expect(page.getByRole("button", { name: "Minimize window" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Maximize window" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close window" })).toBeVisible();
+  expect(chromeAudit.topbarBg).toBe("rgba(0, 0, 0, 0)");
+  expect(chromeAudit.topbarBorderBottom).toBe("rgba(0, 0, 0, 0)");
+  expect(chromeAudit.sidebarBg).toBe("rgba(0, 0, 0, 0)");
+  expect(chromeAudit.sidebarBorderRight).toBe("rgba(0, 0, 0, 0)");
+  expect(chromeAudit.cardBorderTopWidth).toBe("0px");
+  expect(chromeAudit.cardPaddingTop).toBe("0px");
+  expect(chromeAudit.cardWidth).toBeGreaterThanOrEqual(184);
+  expect(chromeAudit.shelfGap).toBeGreaterThanOrEqual(20);
+
   // 1) Capture Home browse view (no EditorialHero, no burger button, locked 72px rail straight into shelves)
   await page.screenshot({
     path: path.join(ARTIFACT_DIR, "ytm-home-trimmed.png"),
@@ -481,8 +526,13 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
 
   const playerRectAudit = await page.evaluate(() => {
     const shell = document.querySelector(".app-shell")!;
+    const titlebarEl = document.querySelector(".window-titlebar")!;
+    const titlebar = titlebarEl.getBoundingClientRect();
+    const titlebarStyle = getComputedStyle(titlebarEl);
     const sidebar = document.querySelector(".sidebar")!.getBoundingClientRect();
-    const topbar = document.querySelector(".topbar")!.getBoundingClientRect();
+    const topbarEl = document.querySelector(".topbar")!;
+    const topbar = topbarEl.getBoundingClientRect();
+    const topbarStyle = getComputedStyle(topbarEl);
     const playerBar = document.querySelector(".player-bar")!.getBoundingClientRect();
     const main = document.querySelector(".main-content")!.getBoundingClientRect();
     const screenEl = document.querySelector(".full-player-screen")!;
@@ -498,6 +548,10 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
       isMotionActive: screenEl.classList.contains("is-motion-active"),
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
+      titlebarBottom: Math.round(titlebar.bottom),
+      titlebarBg: titlebarStyle.backgroundColor,
+      topbarBg: topbarStyle.backgroundColor,
+      topbarBgImage: topbarStyle.backgroundImage,
       sidebarRight: Math.round(sidebar.right),
       topbarBottom: Math.round(topbar.bottom),
       playerBarTop: Math.round(playerBar.top),
@@ -527,9 +581,12 @@ test("verifies YTM clean layout, locked 72px sidebar, no EditorialHero or burger
   expect(playerRectAudit.isMotionActive).toBe(false);
   // Sidebar slides off-canvas (0 layout width) when Full Player is active
   expect(playerRectAudit.sidebarRight).toBeLessThanOrEqual(0);
-  // Full-player screen & ambient backdrop span edge-to-edge behind topbar and bottom player bar
+  // Full-player screen & ambient backdrop bleed seamlessly up to y = 0 behind topbar and titlebar
   expect(playerRectAudit.screenLeft).toBe(0);
   expect(playerRectAudit.screenTop).toBe(0);
+  expect(playerRectAudit.titlebarBg).toBe("rgba(0, 0, 0, 0)");
+  expect(playerRectAudit.topbarBg).toBe("rgba(0, 0, 0, 0)");
+  expect(playerRectAudit.topbarBgImage).toBe("none");
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.innerWidth);
   expect(playerRectAudit.screenBottom).toBe(playerRectAudit.innerHeight);
   expect(playerRectAudit.screenWidth).toBe(playerRectAudit.mainWidth);
@@ -712,6 +769,7 @@ test("verifies active animated artwork full-bleed mode, curved radial blur mask,
     .toBeGreaterThanOrEqual(0.55);
 
   const motionAudit = await page.evaluate(() => {
+    const titlebar = document.querySelector(".window-titlebar")!.getBoundingClientRect();
     const screen = document.querySelector(".full-player-screen")!.getBoundingClientRect();
     const artEl = document.querySelector(".full-art")!;
     const art = artEl.getBoundingClientRect();
@@ -723,6 +781,7 @@ test("verifies active animated artwork full-bleed mode, curved radial blur mask,
     return {
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
+      titlebarBottom: Math.round(titlebar.bottom),
       screenWidth: Math.round(screen.width),
       artLeft: Math.round(art.left),
       artTop: Math.round(art.top),

@@ -389,3 +389,94 @@ func TestPreferencesOLEDThemeAndCoverTintPersistence(t *testing.T) {
 		t.Fatalf("reloaded preferences lost oled/coverTint=false: theme=%q coverTint=%v", reloaded.Features.Theme, reloaded.Features.CoverTint)
 	}
 }
+
+func TestWindowControlEndpoints(t *testing.T) {
+	b, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := b.Handler(nil)
+
+	// Headless / --serve mode (b.Window == nil) must succeed cleanly.
+	req := httptest.NewRequest(http.MethodGet, "/api/window/state", nil)
+	req.Header.Set("X-YTM-Client", "desktop")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/window/state failed: %d", w.Code)
+	}
+	var state struct {
+		Desktop   bool `json:"desktop"`
+		Maximized bool `json:"maximized"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Desktop || state.Maximized {
+		t.Fatalf("expected desktop=false maximized=false when Window is nil, got %+v", state)
+	}
+	for _, route := range []string{"/api/window/minimize", "/api/window/toggle-maximize", "/api/window/close"} {
+		post := httptest.NewRequest(http.MethodPost, route, strings.NewReader("{}"))
+		post.Header.Set("X-YTM-Client", "desktop")
+		pw := httptest.NewRecorder()
+		h.ServeHTTP(pw, post)
+		if pw.Code != http.StatusOK {
+			t.Fatalf("POST %s failed with nil Window: %d", route, pw.Code)
+		}
+	}
+
+	// Desktop mode with wired WindowControls invokes callbacks and reports updated state.
+	var minimized, closed bool
+	var maximized bool
+	b.Window = &WindowControls{
+		Minimise:       func() { minimized = true },
+		ToggleMaximise: func() { maximized = !maximized },
+		Close:          func() { closed = true },
+		IsMaximised:    func() bool { return maximized },
+	}
+
+	toggle := httptest.NewRequest(http.MethodPost, "/api/window/toggle-maximize", strings.NewReader("{}"))
+	toggle.Header.Set("X-YTM-Client", "desktop")
+	tw := httptest.NewRecorder()
+	h.ServeHTTP(tw, toggle)
+	if tw.Code != http.StatusOK {
+		t.Fatalf("POST /api/window/toggle-maximize failed: %d", tw.Code)
+	}
+	var toggleRes struct {
+		OK        bool `json:"ok"`
+		Maximized bool `json:"maximized"`
+	}
+	if err := json.Unmarshal(tw.Body.Bytes(), &toggleRes); err != nil {
+		t.Fatal(err)
+	}
+	if !toggleRes.OK || !toggleRes.Maximized || !maximized {
+		t.Fatalf("expected maximized=true after toggle, got %+v", toggleRes)
+	}
+
+	stateReq := httptest.NewRequest(http.MethodGet, "/api/window/state", nil)
+	stateReq.Header.Set("X-YTM-Client", "desktop")
+	sw := httptest.NewRecorder()
+	h.ServeHTTP(sw, stateReq)
+	if err := json.Unmarshal(sw.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if !state.Desktop || !state.Maximized {
+		t.Fatalf("expected desktop=true maximized=true, got %+v", state)
+	}
+
+	minReq := httptest.NewRequest(http.MethodPost, "/api/window/minimize", strings.NewReader("{}"))
+	minReq.Header.Set("X-YTM-Client", "desktop")
+	mw := httptest.NewRecorder()
+	h.ServeHTTP(mw, minReq)
+	if !minimized {
+		t.Fatal("expected Minimise callback to be invoked")
+	}
+
+	closeReq := httptest.NewRequest(http.MethodPost, "/api/window/close", strings.NewReader("{}"))
+	closeReq.Header.Set("X-YTM-Client", "desktop")
+	cw := httptest.NewRecorder()
+	h.ServeHTTP(cw, closeReq)
+	if !closed {
+		t.Fatal("expected Close callback to be invoked")
+	}
+}

@@ -110,8 +110,6 @@ export function Topbar({
             />
           </form>
 
-          <HeaderClock />
-
           {suggestions.length > 0 && (
             <div className="search-suggestions" role="listbox">
               {combinedSuggestions.map((item, i) => (
@@ -126,6 +124,10 @@ export function Topbar({
             </div>
           )}
         </div>
+      </div>
+
+      <div className="topbar-center">
+        <HeaderClock />
       </div>
 
       <div className="topbar-actions">

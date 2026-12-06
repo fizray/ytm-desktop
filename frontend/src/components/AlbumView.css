@@ -2,8 +2,8 @@
 
 .album-view {
   position: relative;
-  margin: -24px -28px 0;
-  padding: 40px 44px 36px;
+  margin: calc(var(--content-pt, 24px) * -1) calc(var(--content-px, 36px) * -1) 0;
+  padding: 40px var(--content-px, 44px) 36px;
   min-height: 460px;
   isolation: isolate;
 }

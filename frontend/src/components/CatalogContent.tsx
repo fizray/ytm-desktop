@@ -235,7 +235,7 @@ export function CatalogContent({
           aria-label={`${item.kind === "song" ? "Putar" : "Buka"} ${item.title}`}
           onClick={() => onBegin(item, context)}
         >
-          <Cover item={item} size={208} />
+          <Cover item={item} size={226} />
           <span className="cover-play">
             <Play size={20} fill="currentColor" />
           </span>
@@ -745,9 +745,13 @@ export function CatalogContent({
     );
   }
 
+  if (page && isAlbum) {
+    return renderAlbumView(page);
+  }
+
   return (
-    <>
-      {view.type !== "home" && !isAlbum && (
+    <div className="catalog-container">
+      {view.type !== "home" && (
         <div className="page-heading">
           <div>
             <span className="editorial-page-kicker">
@@ -962,8 +966,6 @@ export function CatalogContent({
             Muat ulang
           </Button>
         </div>
-      ) : page && isAlbum ? (
-        renderAlbumView(page)
       ) : page &&
         (view.type === "search" ||
           isCollection ||
@@ -1039,6 +1041,6 @@ export function CatalogContent({
         <span>ytmd</span>
         <span>Ruang dengar editorial pribadi.</span>
       </footer>
-    </>
+    </div>
   );
 }

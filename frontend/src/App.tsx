@@ -40,7 +40,9 @@ import { playbackClock } from "./state/playbackClock";
 import { Alert, toast } from "./ui";
 import { resolveImageSrc, upgradeArtworkUrl } from "./components/Cover";
 import { Sidebar, type NavView } from "./components/Sidebar";
+import { Titlebar } from "./components/Titlebar";
 import { Topbar } from "./components/Topbar";
+import { installFramelessResize } from "./windowChrome";
 import { CatalogContent } from "./components/CatalogContent";
 import { PlayerDock } from "./components/PlayerDock";
 import { FullPlayerView, type FullPlayerTab } from "./components/FullPlayerView";
@@ -110,6 +112,11 @@ export default function App() {
   const [fullPlayerTab, setFullPlayerTab] = useState<FullPlayerTab>("next");
   const [playlistAction, setPlaylistAction] = useState<PlaylistAction | null>(null);
   const [focusedFull, setFocusedFull] = useState(false);
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  const windowMaximizedRef = useRef(false);
+  windowMaximizedRef.current = windowMaximized;
+  const [mainScrolled, setMainScrolled] = useState(false);
+  const mainContentRef = useRef<HTMLElement | null>(null);
   const [features, setFeatures] = useState<Features>(defaultFeatures);
   const [artworkResult, setArtworkResult] = useState<ArtworkResult | null>(null);
   const [trackMeta, setTrackMeta] = useState<Record<string, Partial<Item>>>({});
@@ -2165,6 +2172,40 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    api<{ desktop: boolean; maximized: boolean }>("window/state")
+      .then((res) => {
+        if (active && typeof res.maximized === "boolean") {
+          setWindowMaximized(res.maximized);
+        }
+      })
+      .catch(() => {});
+
+    const onWindowState = (event: Event) => {
+      const detail = (event as CustomEvent<{ maximized?: boolean }>).detail;
+      if (typeof detail?.maximized === "boolean") {
+        setWindowMaximized(detail.maximized);
+      }
+    };
+    window.addEventListener("ytm-window-state", onWindowState);
+    const uninstallResize = installFramelessResize(
+      () => windowMaximizedRef.current,
+    );
+    return () => {
+      active = false;
+      window.removeEventListener("ytm-window-state", onWindowState);
+      uninstallResize();
+    };
+  }, []);
+
+  useEffect(() => {
+    setMainScrolled(false);
+    if (mainContentRef.current && !focusedFull) {
+      mainContentRef.current.scrollTop = 0;
+    }
+  }, [view.type, view.id, view.query, focusedFull]);
+
+  useEffect(() => {
     if (!("mediaSession" in navigator)) return;
     const actions = [
       "play",
@@ -2358,8 +2399,27 @@ export default function App() {
   return (
     <div
       data-theme={features.theme}
-      className={`app-shell player-${features.playerMode} theme-${features.theme} ${focusedFull ? "is-full-player-active" : ""} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
+      className={`app-shell player-${features.playerMode} theme-${features.theme} ${focusedFull ? "is-full-player-active" : ""} ${mainScrolled && !focusedFull ? "is-scrolled" : ""} ${windowMaximized ? "is-maximized" : ""} ${features.reduceMotion ? "reduce-motion" : ""} font-${features.font} ${features.coverTint === false ? "no-cover-tint" : ""}`}
     >
+      <Titlebar
+        language={features.language}
+        maximized={windowMaximized}
+        onMinimize={() => {
+          void api("window/minimize", {}).catch(() => {});
+        }}
+        onToggleMaximize={() => {
+          void api<{ ok: boolean; maximized?: boolean }>("window/toggle-maximize", {})
+            .then((res) => {
+              if (typeof res.maximized === "boolean") {
+                setWindowMaximized(res.maximized);
+              }
+            })
+            .catch(() => {});
+        }}
+        onClose={() => {
+          void api("window/close", {}).catch(() => {});
+        }}
+      />
       {[0, 1].map((slot) => (
         <audio
           key={slot}
@@ -2558,7 +2618,15 @@ export default function App() {
         }}
       />
 
-      <main className={`main-content ${focusedFull ? "is-full-player" : ""}`}>
+      <main
+        ref={mainContentRef}
+        className={`main-content ${focusedFull ? "is-full-player" : ""}`}
+        onScroll={(event) => {
+          if (focusedFull) return;
+          const next = event.currentTarget.scrollTop > 12;
+          setMainScrolled((prev) => (prev === next ? prev : next));
+        }}
+      >
         {!online && (
           <Alert
             tone="warning"
